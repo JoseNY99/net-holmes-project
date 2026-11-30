@@ -336,11 +336,17 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
     )
     report = service.apply_payload(db, SeizureReport(created_by=user.id), payload, user.id)
     (tmp_path / "acta.pdf").write_bytes(b"acta")
+    (tmp_path / "puma.jpg").write_bytes(b"puma")
+    (tmp_path / "nike.jpg").write_bytes(b"nike")
     report.files.append(SeizureFile(
         kind="document", document_type="ACTA_POLICIAL", original_name="acta.pdf",
         stored_name="acta.pdf", mime_type="application/pdf", size_bytes=4,
         position=0, uploaded_by=user.id,
     ))
+    report.files.extend([
+        SeizureFile(kind="photo", original_name="puma.jpg", stored_name="puma.jpg", mime_type="image/jpeg", size_bytes=4, position=1, uploaded_by=user.id, brand_name="Puma"),
+        SeizureFile(kind="photo", original_name="nike.jpg", stored_name="nike.jpg", mime_type="image/jpeg", size_bytes=4, position=2, uploaded_by=user.id, brand_name="Nike"),
+    ])
     db.commit(); db.refresh(report)
 
     separated = service.split_report_by_product(db, report, user.id)
@@ -349,7 +355,8 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
     assert [[product.brand_name for product in row.products] for row in separated] == [["Puma"], ["Nike"]]
     assert [row.seized_goods_total for row in separated] == [12, 8]
     assert [row.brand_names for row in separated] == [["Puma"], ["Nike"]]
-    assert all(len(row.files) == 1 for row in separated)
+    assert all(len(row.files) == 2 for row in separated)
+    assert [[file.brand_name for file in row.files if file.kind == "photo"] for row in separated] == [["Puma"], ["Nike"]]
     assert all(row.status == "BORRADOR" for row in separated)
 
 

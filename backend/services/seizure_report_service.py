@@ -249,6 +249,14 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
     if len(products) <= 1:
         return [report]
 
+    product_brands = {(product.brand_name or "").strip().casefold() for product in products}
+    unassigned_photos = [
+        row.original_name for row in report.files
+        if row.kind == "photo" and (not row.brand_name or row.brand_name.strip().casefold() not in product_brands)
+    ]
+    if unassigned_photos:
+        raise HTTPException(422, "Asigná una marca válida a cada fotografía antes de separar los informes")
+
     catalogue = {row.nombre.casefold(): row for row in db.query(Brand).all()}
     source_files = []
     seen_files = set()
@@ -257,6 +265,15 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
         if signature not in seen_files:
             source_files.append(row)
             seen_files.add(signature)
+
+    def belongs_to_product(source: SeizureFile, product: SeizureProduct) -> bool:
+        if source.kind != "photo":
+            return True
+        return bool(
+            source.brand_name
+            and product.brand_name
+            and source.brand_name.strip().casefold() == product.brand_name.strip().casefold()
+        )
 
     common_fields = (
         "country", "province", "city", "operation_date", "case_origin", "action_type", "report_type",
@@ -307,6 +324,8 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
         db.add(clone)
         db.flush()
         for source in source_files:
+            if not belongs_to_product(source, product):
+                continue
             suffix = Path(source.stored_name).suffix
             stored_name = f"{clone.id}_{uuid.uuid4().hex}{suffix}"
             source_path = STORAGE / source.stored_name
@@ -323,6 +342,10 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
         clone.history.append(SeizureHistory(to_status="BORRADOR", comment=f"Borrador separado del informe #{report.id}", user_id=user_id))
         audit_event(db, clone.id, user_id, "REPORT_SPLIT", details={"source_report_id": report.id, "product": product.brand_name})
         created.append(clone)
+
+    # El informe original representa el primer producto y conserva únicamente
+    # sus fotografías. Los documentos comunes permanecen en todos los informes.
+    report.files[:] = [source for source in source_files if belongs_to_product(source, first)]
 
     audit_event(db, report.id, user_id, "REPORT_SPLIT", details={"created_report_ids": [row.id for row in created[1:]]})
     db.commit()
