@@ -344,8 +344,8 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
         position=0, uploaded_by=user.id,
     ))
     report.files.extend([
-        SeizureFile(kind="photo", original_name="puma.jpg", stored_name="puma.jpg", mime_type="image/jpeg", size_bytes=4, position=1, uploaded_by=user.id, brand_name="Puma"),
-        SeizureFile(kind="photo", original_name="nike.jpg", stored_name="nike.jpg", mime_type="image/jpeg", size_bytes=4, position=2, uploaded_by=user.id, brand_name="Nike"),
+        SeizureFile(kind="photo", original_name="evidence.jpg", stored_name="puma.jpg", mime_type="image/jpeg", size_bytes=4, position=1, uploaded_by=user.id, brand_name="Puma"),
+        SeizureFile(kind="photo", original_name="evidence.jpg", stored_name="nike.jpg", mime_type="image/jpeg", size_bytes=4, position=2, uploaded_by=user.id, brand_name="Nike"),
     ])
     db.commit(); db.refresh(report)
 

@@ -211,12 +211,13 @@ async def store_upload(db, report, upload: UploadFile, kind: str, user_id: int, 
     if not content or len(content) > 20 * 1024 * 1024:
         raise HTTPException(413, "El archivo debe pesar entre 1 byte y 20 MB")
     original_name = Path(upload.filename or "archivo").name
-    duplicate = next((
-        row for row in report.files
-        if row.kind == kind and row.original_name == original_name and row.size_bytes == len(content)
-    ), None)
-    if duplicate:
-        return duplicate
+    if kind == "document":
+        duplicate = next((
+            row for row in report.files
+            if row.kind == kind and row.original_name == original_name and row.size_bytes == len(content)
+        ), None)
+        if duplicate:
+            return duplicate
     suffix = Path(upload.filename or "file").suffix.lower()
     stored = f"{report.id}_{uuid.uuid4().hex}{suffix}"
     target = STORAGE / stored
@@ -259,12 +260,13 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
 
     catalogue = {row.nombre.casefold(): row for row in db.query(Brand).all()}
     source_files = []
-    seen_files = set()
+    seen_documents = set()
     for row in report.files:
         signature = (row.kind, row.original_name, row.size_bytes)
-        if signature not in seen_files:
+        if row.kind != "document" or signature not in seen_documents:
             source_files.append(row)
-            seen_files.add(signature)
+            if row.kind == "document":
+                seen_documents.add(signature)
 
     def belongs_to_product(source: SeizureFile, product: SeizureProduct) -> bool:
         if source.kind != "photo":

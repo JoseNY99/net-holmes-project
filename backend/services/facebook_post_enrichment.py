@@ -35,9 +35,10 @@ class FacebookPostEnricher:
     _cache: dict[str, tuple[float, SellerResolution]] = {}
     _cache_ttl = 6 * 60 * 60
     _network_slots = asyncio.Semaphore(2)
-    # Dos contextos permiten enriquecer una tanda sin procesar cada enlace en
-    # serie. Se mantiene un límite bajo para no saturar el contenedor.
-    _playwright_slots = asyncio.Semaphore(2)
+    # En producción Chromium comparte CPU y un /dev/shm pequeño con el backend.
+    # Un único contexto evita que dos publicaciones pesadas se hagan vencer
+    # mutuamente; la búsqueda prioriza identificar bien al autor.
+    _playwright_slots = asyncio.Semaphore(1)
     _browser_lock = asyncio.Lock()
     _playwright = None
     _browser = None
@@ -298,7 +299,7 @@ class FacebookPostEnricher:
     async def _render_public(self, url: str) -> tuple[str, str, str | None]:
         try:
             async with self._playwright_slots:
-                return await asyncio.wait_for(self._render_async(url), timeout=12)
+                return await asyncio.wait_for(self._render_async(url), timeout=22)
         except asyncio.TimeoutError:
             return "", "", "playwright agotó el tiempo"
         except Exception as exc:
@@ -313,7 +314,10 @@ class FacebookPostEnricher:
                 return cls._browser
             from playwright.async_api import async_playwright
             cls._playwright = await async_playwright().start()
-            cls._browser = await cls._playwright.chromium.launch(headless=True)
+            cls._browser = await cls._playwright.chromium.launch(
+                headless=True,
+                args=["--disable-dev-shm-usage"],
+            )
             return cls._browser
 
     @classmethod
@@ -325,7 +329,7 @@ class FacebookPostEnricher:
         )
         page = await context.new_page()
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=8000)
+            await page.goto(url, wait_until="domcontentloaded", timeout=14000)
             await page.wait_for_timeout(1200)
             for selector in (
                 '[role="dialog"] [aria-label="Cerrar"]',
