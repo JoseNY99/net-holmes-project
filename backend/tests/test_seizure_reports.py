@@ -235,6 +235,20 @@ def test_fiscalia_heading_is_detected_as_the_intervening_authority():
     assert data["court"] == "Fiscalía Penal, Contravencional y de Faltas Nro 8"
 
 
+def test_report_date_uses_english_ordinal_format():
+    assert service._english_report_date(date(2026, 5, 20)) == "May, 20th 2026"
+    assert service._english_report_date(date(2026, 5, 21)) == "May, 21st 2026"
+    assert service._english_report_date(date(2026, 5, 22)) == "May, 22nd 2026"
+    assert service._english_report_date(date(2026, 5, 23)) == "May, 23rd 2026"
+
+
+def test_photo_caption_does_not_add_the_brand_name():
+    photo = SimpleNamespace(caption="", brand_name="New Era", establishment="")
+    assert service._photo_caption(photo, 0, "New Era") == ""
+    photo.caption = "Gorras secuestradas"
+    assert service._photo_caption(photo, 0, "New Era") == "Gorras secuestradas"
+
+
 def test_parse_separate_product_and_fee_list():
     rows = service.parse_product_list_text(
         "NIKE,1466\nLACOSTE, 775 USD 750\nPUMA, 1025- USD 850\n"

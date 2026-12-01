@@ -18,6 +18,8 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Image as RLImage, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -70,6 +72,24 @@ TRANSITIONS = {
     "APROBACION": set(),
 }
 GENERAL_PHOTO_SCOPE = "__GENERAL__"
+OPEN_SANS_DIR = PACKAGED_TEMPLATE_DIR / "fonts"
+
+
+def _register_report_fonts():
+    """Registra las fuentes empaquetadas para que el PDF sea igual en producción."""
+    if "OpenSans" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont("OpenSans", str(OPEN_SANS_DIR / "OpenSans-Regular.ttf")))
+    if "OpenSans-Bold" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont("OpenSans-Bold", str(OPEN_SANS_DIR / "OpenSans-Bold.ttf")))
+    pdfmetrics.registerFontFamily("OpenSans", normal="OpenSans", bold="OpenSans-Bold")
+
+
+def _english_report_date(value):
+    if not value:
+        return "N/A"
+    day = value.day
+    suffix = "th" if 10 < day % 100 < 14 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+    return f"{value.strftime('%B')}, {day}{suffix} {value.year}"
 
 
 def brand_code(name: str | None) -> str:
@@ -624,7 +644,7 @@ def _report_values(report):
         else f"{report.currency or ''} {report.proposed_fees or 'N/A'}".strip()
     )
     return [
-        ("TARGET", ", ".join(getattr(report, "brand_names", []) or []) or report.client_name or "N/A"), ("DATE", report.operation_date.strftime("%m/%d/%Y") if report.operation_date else "N/A"),
+        ("TARGET", ", ".join(getattr(report, "brand_names", []) or []) or report.client_name or "N/A"), ("DATE", _english_report_date(report.operation_date)),
         ("ORIGIN OF THE CASE", report.case_origin or "N/A"), ("SEARCH AND WARRANT TARGETS", targets),
         ("AMOUNT OF SEIZED GOODS", str(report.seized_goods_total)), ("SEIZED GOODS BY CLIENT / BRAND", breakdown_text),
         # La plantilla corporativa reserva el acta y sus involucrados para el
@@ -638,11 +658,8 @@ def _report_values(report):
 
 
 def _photo_caption(photo, index, fallback_brand=None):
-    photo_brand = getattr(photo, "brand_name", None)
-    if photo_brand == GENERAL_PHOTO_SCOPE:
-        photo_brand = None
-    parts = [getattr(photo, "caption", None), photo_brand, getattr(photo, "establishment", None)]
-    value = " · ".join(value for value in parts if value) or fallback_brand or f"Evidence {index + 1}"
+    parts = [getattr(photo, "caption", None), getattr(photo, "establishment", None)]
+    value = " · ".join(value for value in parts if value)
     return value.title() if value.islower() else value
 
 
@@ -667,7 +684,8 @@ def _set_cell_text(cell, text, *, color="000000", bold=False, size=9):
     paragraph = cell.paragraphs[0]
     run = paragraph.add_run(str(text))
     run.bold = bold
-    run.font.name = "Arial"
+    run.font.name = "Open Sans"
+    run._element.rPr.rFonts.set(qn("w:eastAsia"), "Open Sans")
     run.font.size = Pt(size)
     run.font.color.rgb = RGBColor.from_string(color)
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
@@ -683,7 +701,8 @@ def _set_report_body(cell, text):
         paragraph.paragraph_format.space_after = Pt(6 if line else 3)
         paragraph.paragraph_format.line_spacing = 1.12
         run = paragraph.add_run(line)
-        run.font.name = "Arial"
+        run.font.name = "Open Sans"
+        run._element.rPr.rFonts.set(qn("w:eastAsia"), "Open Sans")
         run.font.size = Pt(12)
         normalized = line.strip()
         run.bold = bool(
@@ -706,6 +725,30 @@ def _repeat_table_header(row):
     properties.append(header)
 
 
+def _apply_open_sans_to_docx(doc):
+    """Aplica Open Sans al texto existente y al generado desde la plantilla."""
+    for style in doc.styles:
+        if hasattr(style, "font"):
+            style.font.name = "Open Sans"
+    paragraphs = list(doc.paragraphs)
+    tables = list(doc.tables)
+    for section in doc.sections:
+        paragraphs.extend(section.header.paragraphs)
+        paragraphs.extend(section.footer.paragraphs)
+        tables.extend(section.header.tables)
+        tables.extend(section.footer.tables)
+    for table in tables:
+        for row in table.rows:
+            for cell in row.cells:
+                paragraphs.extend(cell.paragraphs)
+    for paragraph in paragraphs:
+        for run in paragraph.runs:
+            run.font.name = "Open Sans"
+            fonts = run._element.get_or_add_rPr().get_or_add_rFonts()
+            for attribute in ("ascii", "hAnsi", "eastAsia", "cs"):
+                fonts.set(qn(f"w:{attribute}"), "Open Sans")
+
+
 def _add_corporate_table(doc, title, rows):
     table = doc.add_table(rows=1, cols=2)
     table.style = "Table Grid"
@@ -725,10 +768,13 @@ def _add_corporate_table(doc, title, rows):
 
 
 def generate_pdf(report, user_id):
+    _register_report_fonts()
     output = STORAGE / f"report_{report.id}_{uuid.uuid4().hex}.pdf"
-    styles = getSampleStyleSheet(); styles.add(ParagraphStyle(name="Section", parent=styles["Heading1"], textColor=NAVY, fontSize=18, spaceAfter=14))
-    styles.add(ParagraphStyle(name="WhiteBody", parent=styles["BodyText"], textColor=colors.white))
-    styles.add(ParagraphStyle(name="WhiteLabel", parent=styles["BodyText"], textColor=colors.white, fontName="Helvetica-Bold"))
+    styles = getSampleStyleSheet()
+    styles["BodyText"].fontName = "OpenSans"
+    styles.add(ParagraphStyle(name="Section", parent=styles["Heading1"], textColor=NAVY, fontName="OpenSans-Bold", fontSize=18, spaceAfter=14))
+    styles.add(ParagraphStyle(name="WhiteBody", parent=styles["BodyText"], textColor=colors.white, fontName="OpenSans"))
+    styles.add(ParagraphStyle(name="WhiteLabel", parent=styles["BodyText"], textColor=colors.white, fontName="OpenSans-Bold"))
     disclaimer = Table([
         [Paragraph("COMPLIANCE DISCLAIMER", styles["WhiteLabel"])],
         [Paragraph(DISCLAIMER, styles["WhiteBody"])],
@@ -765,7 +811,11 @@ def generate_pdf(report, user_id):
     if photos: story += [PageBreak(), pdf_section_heading("PICTURES OF THE OPERATION"), Spacer(1, .35*cm)]
     for index, photo in enumerate(photos):
         path = STORAGE/photo.stored_name; w,h = _photo_dimensions(path, 16.5*cm, 10.5*cm)
-        story += [RLImage(str(path), width=w, height=h), Paragraph(_photo_caption(photo, index), styles["BodyText"]), Spacer(1,.4*cm)]
+        story += [RLImage(str(path), width=w, height=h)]
+        caption = _photo_caption(photo, index)
+        if caption:
+            story.append(Paragraph(caption, styles["BodyText"]))
+        story.append(Spacer(1,.4*cm))
         if index % 2 == 1 and index < len(photos)-1: story.append(PageBreak())
     documents, seen_documents = [], set()
     for item in report.files:
@@ -786,11 +836,11 @@ def generate_pdf(report, user_id):
         logo = _seizure_template_asset("cba-logo.png")
         if logo.exists():
             canvas.drawImage(str(logo), 1.7*cm, A4[1]-1.2*cm, width=3.6*cm, height=.8*cm, preserveAspectRatio=True, mask="auto")
-        canvas.setFillColor(NAVY); canvas.setFont("Helvetica", 7)
+        canvas.setFillColor(NAVY); canvas.setFont("OpenSans", 7)
         canvas.drawRightString(A4[0]-1.7*cm, A4[1]-.85*cm, "CORPORATE INTELLIGENCE IN ACTION")
         canvas.setStrokeColor(CYAN); canvas.setLineWidth(1)
         canvas.line(1.7*cm, 1.25*cm, A4[0]-1.7*cm, 1.25*cm)
-        canvas.setFillColor(NAVY); canvas.setFont("Helvetica-Bold", 8)
+        canvas.setFillColor(NAVY); canvas.setFont("OpenSans-Bold", 8)
         canvas.drawString(1.7*cm, .8*cm, "CONFIDENTIAL REPORT")
         canvas.drawRightString(A4[0]-1.7*cm, .8*cm, f"PAGE {document.page}")
         canvas.restoreState()
@@ -936,6 +986,7 @@ def generate_docx(report, user_id):
                         page_height = 23.0
                         page_width = page_height * page.rect.width / page.rect.height
                     paragraph.add_run().add_picture(image, width=Cm(page_width), height=Cm(page_height))
+    _apply_open_sans_to_docx(doc)
     doc.save(output)
     return output
 
