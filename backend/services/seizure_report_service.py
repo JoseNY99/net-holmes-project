@@ -165,6 +165,7 @@ def apply_payload(db: Session, report: SeizureReport, data, user_id: int):
     report.products[:] = [SeizureProduct(**product.model_dump()) for product in data.products]
     report.seized_goods_total = sum(product.quantity for product in data.products)
     if is_new:
+        report.generation_group = str(uuid.uuid4())
         db.add(report)
         db.flush()
         db.add(SeizureHistory(report_id=report.id, to_status="BORRADOR", comment="Borrador creado", user_id=user_id))
@@ -278,7 +279,7 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
         )
 
     common_fields = (
-        "country", "province", "city", "operation_date", "case_origin", "action_type", "report_type",
+        "generation_group", "country", "province", "city", "operation_date", "case_origin", "action_type", "report_type",
         "client_case_number", "investigator", "general_notes", "police_agency", "police_unit", "court",
         "judge", "prosecution", "prosecutor", "court_case_number", "authorities_notes", "media_impact",
         "political_impact", "currency", "internal_comments", "background", "operation_summary", "created_by",

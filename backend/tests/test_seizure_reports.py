@@ -358,6 +358,7 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
     assert all(len(row.files) == 2 for row in separated)
     assert [[file.brand_name for file in row.files if file.kind == "photo"] for row in separated] == [["Puma"], ["Nike"]]
     assert all(row.status == "BORRADOR" for row in separated)
+    assert len({row.generation_group for row in separated}) == 1
 
 
 def test_save_long_investigated_parties_from_police_report(tmp_path):

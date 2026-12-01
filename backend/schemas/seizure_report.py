@@ -96,6 +96,7 @@ class SeizureFileOut(BaseModel):
 
 class SeizureReportOut(BaseModel):
     id: int
+    generation_group: str
     internal_reference: str | None
     client_case_number: str | None
     status: str

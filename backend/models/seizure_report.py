@@ -1,6 +1,7 @@
 """Modelos aislados del módulo Informes de Allanamiento."""
 
 from datetime import datetime, timezone
+import uuid
 
 from sqlalchemy import Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
@@ -12,6 +13,7 @@ class SeizureReport(Base):
     __tablename__ = "seizure_reports"
 
     id = Column(Integer, primary_key=True)
+    generation_group = Column(String(64), nullable=False, default=lambda: str(uuid.uuid4()), index=True)
     internal_reference = Column(String(30), unique=True, nullable=True, index=True)
     client_case_number = Column(String(100), nullable=True)
     status = Column(String(40), nullable=False, default="BORRADOR", index=True)
