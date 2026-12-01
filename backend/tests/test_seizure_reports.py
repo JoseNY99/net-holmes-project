@@ -221,6 +221,20 @@ def test_unit_and_interviene_court_are_classified_separately():
     assert data["court"] == "Juzgado Federal Nro 3 de CORDOBA"
 
 
+def test_fiscalia_heading_is_detected_as_the_intervening_authority():
+    from reportlab.pdfgen import canvas
+    from io import BytesIO
+    stream=BytesIO(); pdf=canvas.Canvas(stream)
+    lines=[
+        "FISCALÍA INTERVINIENTE: Fiscalía Penal, Contravencional y de Faltas Nro 8",
+        "FECHA: 12/01/2026",
+    ]
+    for index,line in enumerate(lines): pdf.drawString(20,800-index*22,line)
+    pdf.save(); stream.seek(0)
+    data=service.extract_police_pdf(stream)
+    assert data["court"] == "Fiscalía Penal, Contravencional y de Faltas Nro 8"
+
+
 def test_parse_separate_product_and_fee_list():
     rows = service.parse_product_list_text(
         "NIKE,1466\nLACOSTE, 775 USD 750\nPUMA, 1025- USD 850\n"
@@ -338,6 +352,7 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
     (tmp_path / "acta.pdf").write_bytes(b"acta")
     (tmp_path / "puma.jpg").write_bytes(b"puma")
     (tmp_path / "nike.jpg").write_bytes(b"nike")
+    (tmp_path / "general.jpg").write_bytes(b"general")
     report.files.append(SeizureFile(
         kind="document", document_type="ACTA_POLICIAL", original_name="acta.pdf",
         stored_name="acta.pdf", mime_type="application/pdf", size_bytes=4,
@@ -346,6 +361,7 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
     report.files.extend([
         SeizureFile(kind="photo", original_name="evidence.jpg", stored_name="puma.jpg", mime_type="image/jpeg", size_bytes=4, position=1, uploaded_by=user.id, brand_name="Puma"),
         SeizureFile(kind="photo", original_name="evidence.jpg", stored_name="nike.jpg", mime_type="image/jpeg", size_bytes=4, position=2, uploaded_by=user.id, brand_name="Nike"),
+        SeizureFile(kind="photo", original_name="general.jpg", stored_name="general.jpg", mime_type="image/jpeg", size_bytes=7, position=3, uploaded_by=user.id, brand_name=service.GENERAL_PHOTO_SCOPE),
     ])
     db.commit(); db.refresh(report)
 
@@ -355,8 +371,11 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
     assert [[product.brand_name for product in row.products] for row in separated] == [["Puma"], ["Nike"]]
     assert [row.seized_goods_total for row in separated] == [12, 8]
     assert [row.brand_names for row in separated] == [["Puma"], ["Nike"]]
-    assert all(len(row.files) == 2 for row in separated)
-    assert [[file.brand_name for file in row.files if file.kind == "photo"] for row in separated] == [["Puma"], ["Nike"]]
+    assert all(len(row.files) == 3 for row in separated)
+    assert [[file.brand_name for file in row.files if file.kind == "photo"] for row in separated] == [
+        ["Puma", service.GENERAL_PHOTO_SCOPE],
+        ["Nike", service.GENERAL_PHOTO_SCOPE],
+    ]
     assert all(row.status == "BORRADOR" for row in separated)
     assert len({row.generation_group for row in separated}) == 1
 

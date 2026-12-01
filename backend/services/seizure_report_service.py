@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 import json
+import mimetypes
 import re
 import uuid
 import zipfile
@@ -68,6 +69,7 @@ TRANSITIONS = {
     "REVISION": {"APROBACION"},
     "APROBACION": set(),
 }
+GENERAL_PHOTO_SCOPE = "__GENERAL__"
 
 
 def brand_code(name: str | None) -> str:
@@ -206,12 +208,15 @@ def transition(db, report, target, comment, user):
 
 async def store_upload(db, report, upload: UploadFile, kind: str, user_id: int, position: int = 0):
     allowed = {"photo": {"image/jpeg", "image/png", "image/webp"}, "document": {"application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}}
-    if upload.content_type not in allowed[kind]:
-        raise HTTPException(415, f"Formato no permitido: {upload.content_type}")
+    original_name = Path(upload.filename or "archivo").name
+    mime_type = upload.content_type
+    if not mime_type or mime_type == "application/octet-stream":
+        mime_type = mimetypes.guess_type(original_name)[0]
+    if mime_type not in allowed[kind]:
+        raise HTTPException(415, f"Formato no permitido: {mime_type or 'desconocido'}")
     content = await upload.read()
     if not content or len(content) > 20 * 1024 * 1024:
         raise HTTPException(413, "El archivo debe pesar entre 1 byte y 20 MB")
-    original_name = Path(upload.filename or "archivo").name
     if kind == "document":
         duplicate = next((
             row for row in report.files
@@ -228,7 +233,7 @@ async def store_upload(db, report, upload: UploadFile, kind: str, user_id: int, 
             with Image.open(target) as image: image.verify()
         except Exception:
             target.unlink(missing_ok=True); raise HTTPException(415, "La imagen no es válida")
-    elif upload.content_type == "application/pdf":
+    elif mime_type == "application/pdf":
         try:
             PdfReader(BytesIO(content))
         except Exception:
@@ -236,7 +241,7 @@ async def store_upload(db, report, upload: UploadFile, kind: str, user_id: int, 
     elif not zipfile.is_zipfile(BytesIO(content)):
         target.unlink(missing_ok=True); raise HTTPException(415, "El documento Word no es válido")
     row = SeizureFile(report_id=report.id, kind=kind, original_name=original_name,
-                      stored_name=stored, mime_type=upload.content_type, size_bytes=len(content), position=position,
+                      stored_name=stored, mime_type=mime_type, size_bytes=len(content), position=position,
                       uploaded_by=user_id, document_type="ACTA_POLICIAL" if kind == "document" else None)
     db.add(row); db.flush()
     audit_event(db, report.id, user_id, "FILE_UPLOADED", entity_type="file", entity_id=row.id,
@@ -254,7 +259,13 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
     product_brands = {(product.brand_name or "").strip().casefold() for product in products}
     unassigned_photos = [
         row.original_name for row in report.files
-        if row.kind == "photo" and (not row.brand_name or row.brand_name.strip().casefold() not in product_brands)
+        if row.kind == "photo" and (
+            not row.brand_name
+            or (
+                row.brand_name != GENERAL_PHOTO_SCOPE
+                and row.brand_name.strip().casefold() not in product_brands
+            )
+        )
     ]
     if unassigned_photos:
         raise HTTPException(422, "Asigná una marca válida a cada fotografía antes de separar los informes")
@@ -271,6 +282,8 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
 
     def belongs_to_product(source: SeizureFile, product: SeizureProduct) -> bool:
         if source.kind != "photo":
+            return True
+        if source.brand_name == GENERAL_PHOTO_SCOPE:
             return True
         return bool(
             source.brand_name
@@ -365,6 +378,7 @@ def extract_police_pdf(path_or_bytes) -> dict:
 
     labels = (
         r"ASUNTO|MAGISTRADO(?:\s+(?:INTERVENTOR|INTERVINIENTE))?|CAUSA|CAR[ÁA]TULA|FECHA(?:\s+DE\s+LA\s+OPERACI[ÓO]N)?|"
+        r"JUZGADO(?:\s+INTERVINIENTE)?|FISCAL[IÍ]A(?:\s+INTERVINIENTE)?|TRIBUNAL(?:\s+INTERVINIENTE)?|"
         r"DETENIDOS?|IMPUTADOS?|INVESTIGADOS?|DOMICILIO|LUGAR(?:ES)?|PERSONAL(?:\s+AFECTADO)?|"
         r"UNIDAD|DIVISI[ÓO]N|ORGANISMOS?(?:\s+(?:ACTUANTES|INTERVINIENTES?))?|"
         r"FUERZAS?\s+INTERVINIENTES?|INTERVINIENTES?|INTERVIENEN?|"
@@ -401,7 +415,8 @@ def extract_police_pdf(path_or_bytes) -> dict:
     infringers = compact(section(r"(?:IMPUTADOS?|DETENIDOS?|INVESTIGADOS?)"))
     court = (
         compact(section(r"MAGISTRADO(?:\s+(?:INTERVENTOR|INTERVINIENTE))?"))
-        or one(r"JUZGADO\s*:\s*([^\n]+)")
+        or compact(section(r"(?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)(?:\s+INTERVINIENTE)?"))
+        or one(r"(?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\s*:\s*([^\n]+)")
         or one(r"(?:^|\n)\s*INTERVIENE(?:N)?\s*:?\s*((?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\b[^\n]+)")
     )
     seizure = section(r"(?:ELEMENTOS\s+SECUESTRADOS|SECUESTRO)")
@@ -609,7 +624,7 @@ def _report_values(report):
         else f"{report.currency or ''} {report.proposed_fees or 'N/A'}".strip()
     )
     return [
-        ("TARGET", ", ".join(getattr(report, "brand_names", []) or []) or report.client_name or "N/A"), ("DATE", report.operation_date.strftime("%d/%m/%Y") if report.operation_date else "N/A"),
+        ("TARGET", ", ".join(getattr(report, "brand_names", []) or []) or report.client_name or "N/A"), ("DATE", report.operation_date.strftime("%m/%d/%Y") if report.operation_date else "N/A"),
         ("ORIGIN OF THE CASE", report.case_origin or "N/A"), ("SEARCH AND WARRANT TARGETS", targets),
         ("AMOUNT OF SEIZED GOODS", str(report.seized_goods_total)), ("SEIZED GOODS BY CLIENT / BRAND", breakdown_text),
         # La plantilla corporativa reserva el acta y sus involucrados para el
@@ -623,7 +638,10 @@ def _report_values(report):
 
 
 def _photo_caption(photo, index, fallback_brand=None):
-    parts = [getattr(photo, "caption", None), getattr(photo, "brand_name", None), getattr(photo, "establishment", None)]
+    photo_brand = getattr(photo, "brand_name", None)
+    if photo_brand == GENERAL_PHOTO_SCOPE:
+        photo_brand = None
+    parts = [getattr(photo, "caption", None), photo_brand, getattr(photo, "establishment", None)]
     value = " · ".join(value for value in parts if value) or fallback_brand or f"Evidence {index + 1}"
     return value.title() if value.islower() else value
 
