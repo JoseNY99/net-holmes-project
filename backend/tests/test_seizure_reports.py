@@ -61,10 +61,11 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     assert len(PdfReader(str(pdf)).pages) == 2
     opened = Document(str(word))
     assert any("ARGENTINA – SEIZURE REPORT" in paragraph.text for paragraph in opened.paragraphs)
-    assert opened.tables[1].cell(1, 1).text == "07/09/2026"
+    assert opened.tables[1].cell(1, 1).text == "September 7th, 2026"
     assert opened.tables[1].cell(3, 1).text == "Castelli 264, CABA"
-    products = next(table for table in opened.tables if table.cell(0, 0).text == "SEIZED PRODUCTS")
-    assert [cell.text for cell in products.rows[2].cells] == ["Nike", "Calzado · Zapatillas incautadas", "1250 unidades", "USD 450"]
+    headings = [table.cell(0, 0).text for table in opened.tables]
+    assert "SEIZED PRODUCTS" not in headings
+    assert "INTERNAL INFORMATION" not in headings
     police = next(table for table in opened.tables if table.cell(0, 0).text == "POLICE REPORT: CONFIDENTIAL")
     assert police.cell(1, 0).text == ""
     assert opened.tables[1].cell(5, 1).text == "N/A"
@@ -93,6 +94,8 @@ def test_word_appends_every_page_of_police_pdf(monkeypatch, tmp_path):
     opened = Document(str(word))
 
     assert len(opened.inline_shapes) == 3
+    police_table = next(table for table in opened.tables if table.cell(0, 0).text == "POLICE REPORT: CONFIDENTIAL")
+    assert len(police_table.rows) == 4
 
 
 def test_extract_police_report_fields():
@@ -236,10 +239,10 @@ def test_fiscalia_heading_is_detected_as_the_intervening_authority():
 
 
 def test_report_date_uses_english_ordinal_format():
-    assert service._english_report_date(date(2026, 5, 20)) == "May, 20th 2026"
-    assert service._english_report_date(date(2026, 5, 21)) == "May, 21st 2026"
-    assert service._english_report_date(date(2026, 5, 22)) == "May, 22nd 2026"
-    assert service._english_report_date(date(2026, 5, 23)) == "May, 23rd 2026"
+    assert service._english_report_date(date(2026, 5, 20)) == "May 20th, 2026"
+    assert service._english_report_date(date(2026, 5, 21)) == "May 21st, 2026"
+    assert service._english_report_date(date(2026, 5, 22)) == "May 22nd, 2026"
+    assert service._english_report_date(date(2026, 5, 23)) == "May 23rd, 2026"
 
 
 def test_photo_caption_does_not_add_the_brand_name():
@@ -247,6 +250,15 @@ def test_photo_caption_does_not_add_the_brand_name():
     assert service._photo_caption(photo, 0, "New Era") == ""
     photo.caption = "Gorras secuestradas"
     assert service._photo_caption(photo, 0, "New Era") == "Gorras secuestradas"
+
+
+def test_general_photos_are_rendered_after_brand_photos():
+    report = SimpleNamespace(files=[
+        SimpleNamespace(kind="photo", include_in_report=True, brand_name=service.GENERAL_PHOTO_SCOPE, stored_name="general.jpg"),
+        SimpleNamespace(kind="photo", include_in_report=True, brand_name="Chanel", stored_name="chanel.jpg"),
+        SimpleNamespace(kind="document", include_in_report=True, brand_name=None, stored_name="acta.pdf"),
+    ])
+    assert [photo.stored_name for photo in service._ordered_report_photos(report)] == ["chanel.jpg", "general.jpg"]
 
 
 def test_parse_separate_product_and_fee_list():

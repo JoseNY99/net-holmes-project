@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
@@ -89,7 +89,7 @@ def _english_report_date(value):
         return "N/A"
     day = value.day
     suffix = "th" if 10 < day % 100 < 14 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
-    return f"{value.strftime('%B')}, {day}{suffix} {value.year}"
+    return f"{value.strftime('%B')} {day}{suffix}, {value.year}"
 
 
 def brand_code(name: str | None) -> str:
@@ -663,13 +663,20 @@ def _photo_caption(photo, index, fallback_brand=None):
     return value.title() if value.islower() else value
 
 
+def _ordered_report_photos(report):
+    """Conserva el orden de carga y deja la evidencia general al final."""
+    return sorted(
+        (item for item in report.files if item.kind == "photo" and item.include_in_report),
+        key=lambda photo: getattr(photo, "brand_name", None) == GENERAL_PHOTO_SCOPE,
+    )
+
+
 def _report_sections(report):
     values = dict(_report_values(report))
     return [
         ("TARGET", [(key, values[key]) for key in ("DATE", "ORIGIN OF THE CASE", "SEARCH AND WARRANT TARGETS", "AMOUNT OF SEIZED GOODS", "SEIZED GOODS BY CLIENT / BRAND", "INFRINGERS")]),
         ("AUTHORITIES", [(key, values[key]) for key in ("LAW ENFORCEMENT AGENCY", "JUDGE")]),
         ("EXTERNAL IMPACT", [(key, values[key]) for key in ("MEDIA", "POLITICS")]),
-        ("INTERNAL INFORMATION", [(key, values[key]) for key in ("PROPOSED FEES", "INTERNAL REFERENCE")]),
     ]
 
 
@@ -807,7 +814,7 @@ def generate_pdf(report, user_id):
             ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
         ]))
         return heading
-    photos = [f for f in report.files if f.kind == "photo" and f.include_in_report]
+    photos = _ordered_report_photos(report)
     if photos: story += [PageBreak(), pdf_section_heading("PICTURES OF THE OPERATION"), Spacer(1, .35*cm)]
     for index, photo in enumerate(photos):
         path = STORAGE/photo.stored_name; w,h = _photo_dimensions(path, 16.5*cm, 10.5*cm)
@@ -882,53 +889,12 @@ def generate_docx(report, user_id):
         _set_cell_text(authorities.cell(row, 1), values[key])
 
     internal = doc.tables[3]
-    _set_cell_text(internal.cell(1, 1), values["PROPOSED FEES"])
-    _set_cell_text(internal.cell(2, 1), values["INTERNAL REFERENCE"])
-
-    products = list(getattr(report, "products", []) or [])
-    product_table = doc.add_table(rows=2, cols=4)
-    product_table.style = "Table Grid"
-    product_table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    product_table.autofit = False
-    widths = (Cm(4.15), Cm(4.15), Cm(4.15), Cm(4.15))
-    for row in product_table.rows:
-        for cell, width in zip(row.cells, widths):
-            cell.width = width
-        _prevent_row_split(row)
-    title_cells = product_table.rows[0].cells
-    title_cells[0].merge(title_cells[-1])
-    _shade_cell(title_cells[0], "1E4459")
-    _set_cell_text(title_cells[0], "SEIZED PRODUCTS", color="FFFFFF", bold=True, size=12)
-    for cell, label in zip(product_table.rows[1].cells, ("BRAND / CLIENT", "DETAIL", "QUANTITY", "PROPOSED FEES")):
-        _shade_cell(cell, "1E4459")
-        _set_cell_text(cell, label, color="FFFFFF", bold=True, size=10)
-    _repeat_table_header(product_table.rows[0])
-    _repeat_table_header(product_table.rows[1])
-    if products:
-        for product in products:
-            cells = product_table.add_row().cells
-            _prevent_row_split(product_table.rows[-1])
-            detail = " · ".join(filter(None, [product.category, product.description])) or "Mercadería incautada"
-            fee = product.notes or (values["PROPOSED FEES"] if len(products) == 1 else "N/A")
-            row_values = (product.client_name or product.brand_name or "N/A", detail, f"{product.quantity or 0} {product.unit or 'unidades'}", fee)
-            for cell, value in zip(cells, row_values):
-                _set_cell_text(cell, value, size=10)
-    else:
-        cells = product_table.add_row().cells
-        cells[0].merge(cells[-1])
-        _set_cell_text(cells[0], "N/A")
-    # Se mantiene el flujo del Word original: la tabla aprovecha el espacio
-    # disponible y Word pasa filas completas a la página siguiente.
-    product_spacer = doc.add_paragraph()
-    product_spacer.paragraph_format.space_before = Pt(2)
-    product_spacer.paragraph_format.space_after = Pt(2)
-    internal._tbl.addnext(product_spacer._p)
-    product_spacer._p.addnext(product_table._tbl)
+    internal._element.getparent().remove(internal._element)
 
     photo_table = next(table for table in doc.tables if table.cell(0, 0).text.strip() == "PICTURES OF THE OPERATION")
     photo_cell = photo_table.cell(1, 0)
     photo_cell.text = ""
-    photos = [item for item in report.files if item.kind == "photo" and item.include_in_report]
+    photos = _ordered_report_photos(report)
     if not photos:
         _set_cell_text(photo_cell, "N/A")
     report_brands = list(getattr(report, "brand_names", []) or [])
@@ -969,14 +935,19 @@ def generate_docx(report, user_id):
     if source_documents:
         import fitz
 
+        page_index = 0
         for source in source_documents:
             source_path = STORAGE / source.stored_name
             if not source_path.is_file():
                 continue
             with fitz.open(source_path) as police_pdf:
                 for page in police_pdf:
-                    paragraph = doc.add_paragraph()
-                    paragraph.paragraph_format.page_break_before = True
+                    target_cell = summary_cell if page_index == 0 else police_table.add_row().cells[0]
+                    if page_index > 0:
+                        _prevent_row_split(police_table.rows[-1])
+                    target_cell.text = ""
+                    paragraph = target_cell.paragraphs[0]
+                    paragraph.paragraph_format.page_break_before = page_index > 0
                     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
                     image = BytesIO(pixmap.tobytes("jpeg", jpg_quality=82))
@@ -986,6 +957,7 @@ def generate_docx(report, user_id):
                         page_height = 23.0
                         page_width = page_height * page.rect.width / page.rect.height
                     paragraph.add_run().add_picture(image, width=Cm(page_width), height=Cm(page_height))
+                    page_index += 1
     _apply_open_sans_to_docx(doc)
     doc.save(output)
     return output
