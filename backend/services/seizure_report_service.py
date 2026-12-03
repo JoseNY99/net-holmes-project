@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from html import escape
 import json
 import mimetypes
 import re
@@ -44,6 +45,7 @@ STORAGE.mkdir(parents=True, exist_ok=True)
 TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "assets" / "seizure_templates"
 PACKAGED_TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates" / "seizure_reports"
 NAVY, CYAN = colors.HexColor("#172f53"), colors.HexColor("#10c5c9")
+REPORT_HEADING_COLOR = colors.HexColor("#1E4459")
 DISCLAIMER = (
     "The information contained in this report has been obtained through lawful and publicly available sources, "
     "in compliance with applicable regulations of the Argentine Republic, including Article 43 of the National "
@@ -411,7 +413,7 @@ def extract_police_pdf(path_or_bytes) -> dict:
         return " ".join(match.group(1).split()).strip(" .-") if match else None
 
     def section(label):
-        match = re.search(rf"(?:^|\n)\s*(?:{label})\s*:\s*(.*?)(?=\n\s*(?:{labels})\s*:|$)", clean_text, re.I | re.S)
+        match = re.search(rf"(?:^|\n)\s*(?:{label})\s*:?\s*(.*?)(?=\n\s*(?:{labels})\s*:?\s*(?:\n|$)|$)", clean_text, re.I | re.S)
         if not match:
             return None
         lines = [" ".join(line.split()).strip() for line in match.group(1).splitlines()]
@@ -419,6 +421,19 @@ def extract_police_pdf(path_or_bytes) -> dict:
 
     def compact(value):
         return " ".join((value or "").split()).strip(" .-") or None
+
+    def people_section(label):
+        """Lee listas de personas sin cortar por campos internos como Estado Civil o Domicilio."""
+        endings = (
+            r"IMPUTADOS?|DETENIDOS?|INVESTIGADOS?|ELEMENTOS\s+SECUESTRADOS|SECUESTRO|"
+            r"(?:BREVE\s+)?RESE[ÑN]A|OBSERVACIONES|G[ÉE]NESIS|FIRMA"
+        )
+        match = re.search(
+            rf"(?:^|\n)\s*(?:{label})\s*:?\s*(.*?)(?=\n\s*(?:{endings})\s*:?\s*(?:\n|$)|$)",
+            clean_text,
+            re.I | re.S,
+        )
+        return match.group(1).strip() if match else None
 
     date_text = compact(section(r"FECHA(?:\s+DE\s+LA\s+OPERACI[ÓO]N)?"))
     iso_date = None
@@ -432,12 +447,27 @@ def extract_police_pdf(path_or_bytes) -> dict:
         numbered = re.findall(r"(?:^|\n)\s*\d+[).]\s*(.+?)(?=\n\s*\d+[).]|$)", places_text, re.S)
         places = [" ".join(value.split()) for value in numbered] if numbered else [" ".join(places_text.split())]
 
-    infringers = compact(section(r"(?:IMPUTADOS?|DETENIDOS?|INVESTIGADOS?)"))
+    infringer_parts = []
+    for infringer_label in (r"IMPUTADOS?", r"DETENIDOS?", r"INVESTIGADOS?"):
+        value = compact(people_section(infringer_label))
+        if value and value.casefold() not in {item.casefold() for item in infringer_parts}:
+            infringer_parts.append(value)
+    if not infringer_parts:
+        for match in re.finditer(
+            r"(?:^|\n)\s*(?:IMPUTADOS?|DETENIDOS?|INVESTIGADOS?)\s*:?-?\s*([^\n]{3,500})",
+            clean_text,
+            re.I,
+        ):
+            value = compact(match.group(1))
+            if value and value.casefold() not in {item.casefold() for item in infringer_parts}:
+                infringer_parts.append(value)
+    infringers = "; ".join(infringer_parts) or None
     court = (
         compact(section(r"MAGISTRADO(?:\s+(?:INTERVENTOR|INTERVINIENTE))?"))
         or compact(section(r"(?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)(?:\s+INTERVINIENTE)?"))
         or one(r"(?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\s*:\s*([^\n]+)")
         or one(r"(?:^|\n)\s*INTERVIENE(?:N)?\s*:?\s*((?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\b[^\n]+)")
+        or one(r"(?:^|\n)\s*((?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\b[^\n]{3,250})")
     )
     seizure = section(r"(?:ELEMENTOS\s+SECUESTRADOS|SECUESTRO)")
     # La reseña conserva sus saltos y puntuación porque se reproduce como
@@ -630,6 +660,64 @@ def _photo_dimensions(path, max_w, max_h):
     return w * scale, h * scale
 
 
+def _report_infringers(report):
+    """Obtiene involucrados guardados y, como respaldo, vuelve a leer el acta."""
+    values = []
+    seen = set()
+
+    def append(value):
+        normalized = " ".join(str(value or "").split()).strip(" .-")
+        # Algunos borradores anteriores se guardaron antes de que las secciones
+        # del acta se delimitaran correctamente. Evita reproducir desde el
+        # siguiente encabezado todo el resto del documento dentro de INFRINGERS.
+        boundary = re.search(
+            r"\s+(?:ASUNTO|CAUSA|CAR[ÁA]TULA|FECHA(?:\s+DE\s+LA\s+OPERACI[ÓO]N)?|"
+            r"JUZGADO(?:\s+INTERVINIENTE)?|FISCAL[IÍ]A(?:\s+INTERVINIENTE)?|TRIBUNAL(?:\s+INTERVINIENTE)?|"
+            r"PERSONAL(?:\s+AFECTADO)?|UNIDAD|DIVISI[ÓO]N|"
+            r"ORGANISMOS?(?:\s+(?:ACTUANTES|INTERVINIENTES?))?|FUERZAS?\s+INTERVINIENTES?|"
+            r"RECURSOS|ELEMENTOS\s+SECUESTRADOS|SECUESTRO|(?:BREVE\s+)?RESE[ÑN]A|"
+            r"VALOR\s+ESTIMATIVO|OBSERVACIONES|FIRMA)\s*:?\s+",
+            normalized,
+            re.I,
+        )
+        if boundary:
+            normalized = normalized[:boundary.start()].strip(" .-")
+        numbered = [
+            item.strip(" ;-.")
+            for item in re.split(r"(?=(?<!\S)\d{1,3}\s*[-)]\s+)", normalized)
+            if item.strip(" ;-.")
+        ]
+        if len(numbered) > 1:
+            normalized = "\n".join(numbered)
+        else:
+            normalized = re.sub(
+                r";\s*(?=(?:IMPUTADOS?|DETENIDOS?|INVESTIGADOS?)\b)",
+                "\n",
+                normalized,
+                flags=re.I,
+            )
+        if normalized and normalized.casefold() not in seen:
+            values.append(normalized)
+            seen.add(normalized.casefold())
+
+    for target in getattr(report, "targets", []) or []:
+        append(getattr(target, "investigated_party", None))
+    if values:
+        return "; ".join(values)
+
+    for item in getattr(report, "files", []) or []:
+        if item.kind != "document" or not item.include_in_report or item.mime_type != "application/pdf":
+            continue
+        path = STORAGE / item.stored_name
+        if not path.is_file():
+            continue
+        try:
+            append(extract_police_pdf(path).get("infringers"))
+        except Exception:
+            continue
+    return "; ".join(values) or "N/A"
+
+
 def _report_values(report):
     targets = "; ".join(filter(None, [f"{t.establishment_name + ': ' if t.establishment_name else ''}{t.address}" for t in report.targets])) or "N/A"
     breakdown = {}
@@ -647,9 +735,7 @@ def _report_values(report):
         ("TARGET", ", ".join(getattr(report, "brand_names", []) or []) or report.client_name or "N/A"), ("DATE", _english_report_date(report.operation_date)),
         ("ORIGIN OF THE CASE", _format_case_origin(report.case_origin)), ("SEARCH AND WARRANT TARGETS", targets),
         ("AMOUNT OF SEIZED GOODS", str(report.seized_goods_total)), ("SEIZED GOODS BY CLIENT / BRAND", breakdown_text),
-        # La plantilla corporativa reserva el acta y sus involucrados para el
-        # anexo policial completo. No se reproduce ese bloque en INFRINGERS.
-        ("INFRINGERS", "N/A"),
+        ("INFRINGERS", _report_infringers(report)),
         ("LAW ENFORCEMENT AGENCY", " - ".join(filter(None, [report.police_agency, report.police_unit])) or "N/A"),
         ("JUDGE", " - ".join(filter(None, [report.court, report.judge])) or "N/A"), ("MEDIA", report.media_impact or "N/A"),
         ("POLITICS", report.political_impact or "N/A"), ("PROPOSED FEES", fee_text),
@@ -756,6 +842,7 @@ def _apply_open_sans_to_docx(doc):
         if hasattr(style, "font"):
             style.font.name = "Open Sans"
     paragraphs = list(doc.paragraphs)
+    table_paragraphs = []
     tables = list(doc.tables)
     for section in doc.sections:
         paragraphs.extend(section.header.paragraphs)
@@ -766,12 +853,16 @@ def _apply_open_sans_to_docx(doc):
         for row in table.rows:
             for cell in row.cells:
                 paragraphs.extend(cell.paragraphs)
+                table_paragraphs.extend(cell.paragraphs)
     for paragraph in paragraphs:
         for run in paragraph.runs:
             run.font.name = "Open Sans"
             fonts = run._element.get_or_add_rPr().get_or_add_rFonts()
             for attribute in ("ascii", "hAnsi", "eastAsia", "cs"):
                 fonts.set(qn(f"w:{attribute}"), "Open Sans")
+    for paragraph in table_paragraphs:
+        for run in paragraph.runs:
+            run.font.size = Pt(11)
 
 
 def _add_corporate_table(doc, title, rows):
@@ -797,7 +888,9 @@ def generate_pdf(report, user_id):
     output = STORAGE / f"report_{report.id}_{uuid.uuid4().hex}.pdf"
     styles = getSampleStyleSheet()
     styles["BodyText"].fontName = "OpenSans"
-    styles.add(ParagraphStyle(name="Section", parent=styles["Heading1"], textColor=NAVY, fontName="OpenSans-Bold", fontSize=18, spaceAfter=14))
+    styles["BodyText"].fontSize = 11
+    styles["BodyText"].leading = 13.2
+    styles.add(ParagraphStyle(name="Section", parent=styles["Heading1"], textColor=REPORT_HEADING_COLOR, fontName="OpenSans-Bold", fontSize=24, leading=28, spaceAfter=14))
     styles.add(ParagraphStyle(name="WhiteBody", parent=styles["BodyText"], textColor=colors.white, fontName="OpenSans"))
     styles.add(ParagraphStyle(name="WhiteLabel", parent=styles["BodyText"], textColor=colors.white, fontName="OpenSans-Bold"))
     disclaimer = Table([
@@ -813,9 +906,27 @@ def generate_pdf(report, user_id):
     ]))
     story = [Spacer(1, 1), PageBreak(), Paragraph(f"{report.country.upper()} – SEIZURE REPORT", styles["Section"]), disclaimer, Spacer(1, .5*cm)]
     rows, section_rows = [], []
+    def split_pdf_value(value, limit=1200):
+        """Divide textos extensos para que ninguna fila sea más alta que una página."""
+        remaining = str(value)
+        chunks = []
+        while len(remaining) > limit:
+            cut = remaining.rfind(" ", 0, limit + 1)
+            if cut < limit // 2:
+                cut = limit
+            chunks.append(remaining[:cut].strip())
+            remaining = remaining[cut:].strip()
+        chunks.append(remaining or "N/A")
+        return chunks
+
     for title, values in _report_sections(report):
         section_rows.append(len(rows)); rows.append([Paragraph(f"<b>{title}</b>", styles["BodyText"]), ""])
-        rows.extend([Paragraph(key, styles["WhiteLabel"]), Paragraph(str(value), styles["BodyText"])] for key, value in values)
+        for key, value in values:
+            for chunk_index, chunk in enumerate(split_pdf_value(value)):
+                rows.append([
+                    Paragraph(key if chunk_index == 0 else "", styles["WhiteLabel"]),
+                    Paragraph(escape(chunk).replace("\n", "<br/>"), styles["BodyText"]),
+                ])
     table = Table(rows, colWidths=[5.2*cm, 11.5*cm], repeatRows=0)
     commands = [("GRID",(0,0),(-1,-1),.35,colors.HexColor("#9aa7b7")),("VALIGN",(0,0),(-1,-1),"TOP"),("LEFTPADDING",(0,0),(-1,-1),6),("RIGHTPADDING",(0,0),(-1,-1),6),("TOPPADDING",(0,0),(-1,-1),6),("BOTTOMPADDING",(0,0),(-1,-1),6)]
     for index in range(len(rows)):
@@ -895,7 +1006,16 @@ def generate_docx(report, user_id):
 
     for paragraph in doc.paragraphs:
         if "SEIZURE REPORT" in paragraph.text.upper():
-            paragraph.text = f"{(report.country or 'ARGENTINA').upper()} – SEIZURE REPORT"
+            paragraph.clear()
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            run = paragraph.add_run(f"{(report.country or 'ARGENTINA').upper()} – SEIZURE REPORT")
+            run.bold = True
+            run.font.name = "Open Sans"
+            run.font.size = Pt(24)
+            run.font.color.rgb = RGBColor.from_string("1E4459")
+            fonts = run._element.get_or_add_rPr().get_or_add_rFonts()
+            for attribute in ("ascii", "hAnsi", "eastAsia", "cs"):
+                fonts.set(qn(f"w:{attribute}"), "Open Sans")
             break
 
     target = doc.tables[1]

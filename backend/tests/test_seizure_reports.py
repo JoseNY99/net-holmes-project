@@ -60,7 +60,10 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     word = service.generate_docx(report, 1)
     assert len(PdfReader(str(pdf)).pages) == 2
     opened = Document(str(word))
-    assert any("ARGENTINA – SEIZURE REPORT" in paragraph.text for paragraph in opened.paragraphs)
+    title = next(paragraph for paragraph in opened.paragraphs if "ARGENTINA – SEIZURE REPORT" in paragraph.text)
+    assert title.runs[0].bold is True
+    assert title.runs[0].font.size.pt == 24
+    assert str(title.runs[0].font.color.rgb) == "1E4459"
     assert opened.tables[1].cell(1, 1).text == "September 7th, 2026"
     assert opened.tables[1].cell(3, 1).text == "Castelli 264, CABA"
     headings = [table.cell(0, 0).text for table in opened.tables]
@@ -72,6 +75,11 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     police = next(table for table in opened.tables if table.cell(0, 0).text == "POLICE REPORT: CONFIDENTIAL")
     assert police.cell(1, 0).text == ""
     assert opened.tables[1].cell(5, 1).text == "N/A"
+    assert all(
+        run.font.size and run.font.size.pt == 11
+        for table in opened.tables for row in table.rows for cell in row.cells
+        for paragraph in cell.paragraphs for run in paragraph.runs if run.text
+    )
     assert pdf.stat().st_size > 1000 and word.stat().st_size > 1000
 
 
@@ -239,6 +247,108 @@ def test_fiscalia_heading_is_detected_as_the_intervening_authority():
     pdf.save(); stream.seek(0)
     data=service.extract_police_pdf(stream)
     assert data["court"] == "Fiscalía Penal, Contravencional y de Faltas Nro 8"
+
+
+def test_court_without_colon_and_multiple_infringer_labels_are_detected():
+    from reportlab.pdfgen import canvas
+    from io import BytesIO
+    stream=BytesIO(); pdf=canvas.Canvas(stream)
+    lines=[
+        "JUZGADO FEDERAL Nro 3 DE CÓRDOBA",
+        "IMPUTADOS:",
+        "MILENKA JIMENA SANDOVAL VÁSQUEZ, DNI 42.816.685, argentino",
+        "DETENIDO: Leonardo Favio RIZZELLI (DNI N° 35.979.154).",
+        "FECHA: 02/12/2026",
+    ]
+    for index,line in enumerate(lines): pdf.drawString(20,800-index*22,line)
+    pdf.save(); stream.seek(0)
+    data=service.extract_police_pdf(stream)
+    assert data["court"] == "JUZGADO FEDERAL Nro 3 DE CÓRDOBA"
+    assert "MILENKA JIMENA SANDOVAL VÁSQUEZ" in data["infringers"]
+    assert "Leonardo Favio RIZZELLI" in data["infringers"]
+
+
+def test_report_values_include_imputados_and_detenidos():
+    report = fake_report()
+    report.targets[0].investigated_party = "DETENIDO: Leonardo Favio RIZZELLI (DNI N° 35.979.154)"
+    values = dict(service._report_values(report))
+    assert values["INFRINGERS"] == "DETENIDO: Leonardo Favio RIZZELLI (DNI N° 35.979.154)"
+
+
+def test_pdf_preview_includes_infringers_and_the_same_report_date(monkeypatch, tmp_path):
+    """La vista previa consume este mismo PDF, por eso debe contener los mismos datos del Word."""
+    monkeypatch.setattr(service, "STORAGE", tmp_path)
+    report = fake_report()
+    report.targets[0].investigated_party = (
+        "IMPUTADO: MILENKA JIMENA SANDOVAL VÁSQUEZ; "
+        "DETENIDO: Leonardo Favio RIZZELLI"
+    )
+
+    pdf = service.generate_pdf(report, 1)
+    text = "\n".join(page.extract_text() or "" for page in PdfReader(str(pdf)).pages)
+
+    assert "September 7th, 2026" in text
+    assert "MILENKA JIMENA SANDOVAL" in text
+    assert "Leonardo Favio RIZZELLI" in text
+
+
+def test_pdf_splits_a_long_infringers_value_across_rows(monkeypatch, tmp_path):
+    monkeypatch.setattr(service, "STORAGE", tmp_path)
+    report = fake_report()
+    report.targets[0].investigated_party = "; ".join(
+        f"IMPUTADO {index}: Persona Apellido, DNI 12.345.{index:03d}"
+        for index in range(120)
+    )
+
+    pdf = service.generate_pdf(report, 1)
+    text = "\n".join(page.extract_text() or "" for page in PdfReader(str(pdf)).pages)
+
+    assert "IMPUTADO 0" in text
+    assert "IMPUTADO 119" in text
+
+
+def test_old_infringers_value_stops_before_the_next_police_section():
+    report = fake_report()
+    report.targets[0].investigated_party = (
+        "MILENKA SANDOVAL, DNI 42.816.685 ELEMENTOS SECUESTRADOS: mercadería "
+        "y documentación"
+    )
+
+    values = dict(service._report_values(report))
+
+    assert values["INFRINGERS"] == "MILENKA SANDOVAL, DNI 42.816.685"
+
+
+def test_all_numbered_detainees_are_preserved_and_ordered():
+    report = fake_report()
+    report.targets[0].investigated_party = (
+        "1- José Miguel Bonifacio Ibarra, DNI: 94.819.779, Domicilio: Av Einstein 4167. "
+        "2- Camila Ailin Fernández, DNI: 42.899.742, Domicilio: General Hornos 1219. "
+        "3- Macarena Navarro Soledad, DNI: 37.377.395, Domicilio: Esteban Bonorino 8."
+    )
+
+    values = dict(service._report_values(report))
+    infringers = values["INFRINGERS"]
+
+    assert infringers.count("\n") == 2
+    assert "1- José Miguel" in infringers
+    assert "2- Camila Ailin" in infringers
+    assert "3- Macarena Navarro" in infringers
+    assert "Domicilio: Av Einstein 4167" in infringers
+
+
+def test_report_values_reextract_infringers_from_attached_police_pdf(monkeypatch, tmp_path):
+    monkeypatch.setattr(service, "STORAGE", tmp_path)
+    (tmp_path / "acta.pdf").write_bytes(b"pdf")
+    report = fake_report()
+    report.files = [SimpleNamespace(
+        kind="document", include_in_report=True, mime_type="application/pdf", stored_name="acta.pdf"
+    )]
+    monkeypatch.setattr(service, "extract_police_pdf", lambda _path: {
+        "infringers": "IMPUTADO: MILENKA SANDOVAL; DETENIDO: LEONARDO RIZZELLI"
+    })
+    values = dict(service._report_values(report))
+    assert values["INFRINGERS"] == "IMPUTADO: MILENKA SANDOVAL; DETENIDO: LEONARDO RIZZELLI"
 
 
 def test_report_date_uses_english_ordinal_format():
