@@ -61,7 +61,9 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     assert len(PdfReader(str(pdf)).pages) == 2
     opened = Document(str(word))
     title = next(paragraph for paragraph in opened.paragraphs if "ARGENTINA – SEIZURE REPORT" in paragraph.text)
+    assert title.style.font.italic is False
     assert title.runs[0].bold is True
+    assert title.runs[0].italic is False
     assert title.runs[0].font.size.pt == 24
     assert str(title.runs[0].font.color.rgb) == "1E4459"
     assert opened.tables[1].cell(1, 1).text == "September 7th, 2026"

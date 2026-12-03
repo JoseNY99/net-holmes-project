@@ -1008,8 +1008,10 @@ def generate_docx(report, user_id):
         if "SEIZURE REPORT" in paragraph.text.upper():
             paragraph.clear()
             paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            paragraph.style.font.italic = False
             run = paragraph.add_run(f"{(report.country or 'ARGENTINA').upper()} – SEIZURE REPORT")
             run.bold = True
+            run.italic = False
             run.font.name = "Open Sans"
             run.font.size = Pt(24)
             run.font.color.rgb = RGBColor.from_string("1E4459")
