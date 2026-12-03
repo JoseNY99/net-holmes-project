@@ -865,6 +865,21 @@ def _apply_open_sans_to_docx(doc):
             run.font.size = Pt(11)
 
 
+def _apply_disclaimer_typography(doc):
+    """Conserva los tamaños corporativos particulares del aviso legal."""
+    for table in doc.tables:
+        if not table.rows or table.cell(0, 0).text.strip() != "COMPLIANCE DISCLAIMER":
+            continue
+        for run in table.cell(0, 0).paragraphs[0].runs:
+            run.font.size = Pt(10)
+            run.bold = True
+        if len(table.rows) > 1:
+            for paragraph in table.cell(1, 0).paragraphs:
+                for run in paragraph.runs:
+                    run.font.size = Pt(7.5)
+        break
+
+
 def _add_corporate_table(doc, title, rows):
     table = doc.add_table(rows=1, cols=2)
     table.style = "Table Grid"
@@ -893,9 +908,11 @@ def generate_pdf(report, user_id):
     styles.add(ParagraphStyle(name="Section", parent=styles["Heading1"], textColor=REPORT_HEADING_COLOR, fontName="OpenSans-Bold", fontSize=24, leading=28, spaceAfter=14))
     styles.add(ParagraphStyle(name="WhiteBody", parent=styles["BodyText"], textColor=colors.white, fontName="OpenSans"))
     styles.add(ParagraphStyle(name="WhiteLabel", parent=styles["BodyText"], textColor=colors.white, fontName="OpenSans-Bold"))
+    styles.add(ParagraphStyle(name="DisclaimerTitle", parent=styles["WhiteLabel"], fontSize=10, leading=12))
+    styles.add(ParagraphStyle(name="DisclaimerBody", parent=styles["WhiteBody"], fontSize=7.5, leading=9))
     disclaimer = Table([
-        [Paragraph("COMPLIANCE DISCLAIMER", styles["WhiteLabel"])],
-        [Paragraph(DISCLAIMER, styles["WhiteBody"])],
+        [Paragraph("COMPLIANCE DISCLAIMER", styles["DisclaimerTitle"])],
+        [Paragraph(DISCLAIMER, styles["DisclaimerBody"])],
     ], colWidths=[16.7*cm])
     disclaimer.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#C00000")),
@@ -1100,6 +1117,7 @@ def generate_docx(report, user_id):
                     paragraph.add_run().add_picture(image, width=Cm(page_width), height=Cm(page_height))
                     page_index += 1
     _apply_open_sans_to_docx(doc)
+    _apply_disclaimer_typography(doc)
     doc.save(output)
     return output
 

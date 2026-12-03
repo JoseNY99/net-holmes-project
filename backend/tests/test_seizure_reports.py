@@ -66,6 +66,12 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     assert title.runs[0].italic is False
     assert title.runs[0].font.size.pt == 24
     assert str(title.runs[0].font.color.rgb) == "1E4459"
+    disclaimer = next(table for table in opened.tables if table.cell(0, 0).text == "COMPLIANCE DISCLAIMER")
+    assert all(run.font.size.pt == 10 for run in disclaimer.cell(0, 0).paragraphs[0].runs if run.text)
+    assert all(
+        run.font.size.pt == 7.5
+        for paragraph in disclaimer.cell(1, 0).paragraphs for run in paragraph.runs if run.text
+    )
     assert opened.tables[1].cell(1, 1).text == "September 7th, 2026"
     assert opened.tables[1].cell(3, 1).text == "Castelli 264, CABA"
     headings = [table.cell(0, 0).text for table in opened.tables]
