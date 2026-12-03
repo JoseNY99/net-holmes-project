@@ -65,7 +65,10 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     assert opened.tables[1].cell(3, 1).text == "Castelli 264, CABA"
     headings = [table.cell(0, 0).text for table in opened.tables]
     assert "SEIZED PRODUCTS" not in headings
-    assert "INTERNAL INFORMATION" not in headings
+    assert "INTERNAL INFORMATION" in headings
+    internal = next(table for table in opened.tables if table.cell(0, 0).text == "INTERNAL INFORMATION")
+    assert internal.cell(1, 1).text == "USD 450"
+    assert internal.cell(2, 1).text == "001-26-NI"
     police = next(table for table in opened.tables if table.cell(0, 0).text == "POLICE REPORT: CONFIDENTIAL")
     assert police.cell(1, 0).text == ""
     assert opened.tables[1].cell(5, 1).text == "N/A"
@@ -252,13 +255,25 @@ def test_photo_caption_does_not_add_the_brand_name():
     assert service._photo_caption(photo, 0, "New Era") == "Gorras secuestradas"
 
 
-def test_general_photos_are_rendered_after_brand_photos():
+def test_general_photos_are_rendered_before_brand_photos():
     report = SimpleNamespace(files=[
         SimpleNamespace(kind="photo", include_in_report=True, brand_name=service.GENERAL_PHOTO_SCOPE, stored_name="general.jpg"),
         SimpleNamespace(kind="photo", include_in_report=True, brand_name="Chanel", stored_name="chanel.jpg"),
         SimpleNamespace(kind="document", include_in_report=True, brand_name=None, stored_name="acta.pdf"),
     ])
-    assert [photo.stored_name for photo in service._ordered_report_photos(report)] == ["chanel.jpg", "general.jpg"]
+    assert [photo.stored_name for photo in service._ordered_report_photos(report)] == ["general.jpg", "chanel.jpg"]
+
+
+def test_proposed_fees_does_not_repeat_currency():
+    assert service._format_proposed_fees("USD", "USD 675") == "USD 675"
+    assert service._format_proposed_fees("USD", "675") == "USD 675"
+    assert service._format_proposed_fees("USD", "N/A") == "N/A"
+
+
+def test_case_origin_is_limited_to_the_two_corporate_options():
+    assert service._format_case_origin("Denuncia") == "Complaint made by CBA International"
+    assert service._format_case_origin("Complaint made by CBA International") == "Complaint made by CBA International"
+    assert service._format_case_origin("De oficio") == "Ex officio"
 
 
 def test_parse_separate_product_and_fee_list():

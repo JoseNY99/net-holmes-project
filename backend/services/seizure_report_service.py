@@ -641,11 +641,11 @@ def _report_values(report):
     fee_text = (
         " · ".join(f"{product.brand_name}: {product.notes or 'N/A'}" for product in products)
         if len(products) > 1
-        else f"{report.currency or ''} {report.proposed_fees or 'N/A'}".strip()
+        else _format_proposed_fees(report.currency, report.proposed_fees)
     )
     return [
         ("TARGET", ", ".join(getattr(report, "brand_names", []) or []) or report.client_name or "N/A"), ("DATE", _english_report_date(report.operation_date)),
-        ("ORIGIN OF THE CASE", report.case_origin or "N/A"), ("SEARCH AND WARRANT TARGETS", targets),
+        ("ORIGIN OF THE CASE", _format_case_origin(report.case_origin)), ("SEARCH AND WARRANT TARGETS", targets),
         ("AMOUNT OF SEIZED GOODS", str(report.seized_goods_total)), ("SEIZED GOODS BY CLIENT / BRAND", breakdown_text),
         # La plantilla corporativa reserva el acta y sus involucrados para el
         # anexo policial completo. No se reproduce ese bloque en INFRINGERS.
@@ -663,11 +663,28 @@ def _photo_caption(photo, index, fallback_brand=None):
     return value.title() if value.islower() else value
 
 
+def _format_proposed_fees(currency, value):
+    raw = str(value or "N/A").strip()
+    if raw.upper() in {"N/A", "NA"}:
+        return "N/A"
+    currency = str(currency or "").strip().upper()
+    return raw if not currency or raw.upper().startswith(f"{currency} ") else f"{currency} {raw}"
+
+
+def _format_case_origin(value):
+    raw = str(value or "").strip()
+    if re.search(r"ex\s*officio|de\s+oficio", raw, re.I):
+        return "Ex officio"
+    if re.search(r"complaint|denuncia|CBA\s+International", raw, re.I):
+        return "Complaint made by CBA International"
+    return "N/A"
+
+
 def _ordered_report_photos(report):
-    """Conserva el orden de carga y deja la evidencia general al final."""
+    """Conserva el orden de carga y coloca la evidencia general primero."""
     return sorted(
         (item for item in report.files if item.kind == "photo" and item.include_in_report),
-        key=lambda photo: getattr(photo, "brand_name", None) == GENERAL_PHOTO_SCOPE,
+        key=lambda photo: getattr(photo, "brand_name", None) != GENERAL_PHOTO_SCOPE,
     )
 
 
@@ -677,6 +694,7 @@ def _report_sections(report):
         ("TARGET", [(key, values[key]) for key in ("DATE", "ORIGIN OF THE CASE", "SEARCH AND WARRANT TARGETS", "AMOUNT OF SEIZED GOODS", "SEIZED GOODS BY CLIENT / BRAND", "INFRINGERS")]),
         ("AUTHORITIES", [(key, values[key]) for key in ("LAW ENFORCEMENT AGENCY", "JUDGE")]),
         ("EXTERNAL IMPACT", [(key, values[key]) for key in ("MEDIA", "POLITICS")]),
+        ("INTERNAL INFORMATION", [(key, values[key]) for key in ("PROPOSED FEES", "INTERNAL REFERENCE")]),
     ]
 
 
@@ -889,7 +907,8 @@ def generate_docx(report, user_id):
         _set_cell_text(authorities.cell(row, 1), values[key])
 
     internal = doc.tables[3]
-    internal._element.getparent().remove(internal._element)
+    _set_cell_text(internal.cell(1, 1), values["PROPOSED FEES"])
+    _set_cell_text(internal.cell(2, 1), values["INTERNAL REFERENCE"])
 
     photo_table = next(table for table in doc.tables if table.cell(0, 0).text.strip() == "PICTURES OF THE OPERATION")
     photo_cell = photo_table.cell(1, 0)
