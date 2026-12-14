@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from docx import Document
+from docx.oxml.ns import qn
 from PIL import Image
 from pypdf import PdfReader
 from sqlalchemy import create_engine
@@ -58,7 +59,7 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     report = fake_report()
     pdf = service.generate_pdf(report, 1)
     word = service.generate_docx(report, 1)
-    assert len(PdfReader(str(pdf)).pages) == 2
+    assert len(PdfReader(str(pdf)).pages) >= 2
     opened = Document(str(word))
     title = next(paragraph for paragraph in opened.paragraphs if "ARGENTINA – SEIZURE REPORT" in paragraph.text)
     assert title.style.font.italic is False
@@ -78,7 +79,10 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     assert "SEIZED PRODUCTS" not in headings
     assert "INTERNAL INFORMATION" in headings
     internal = next(table for table in opened.tables if table.cell(0, 0).text == "INTERNAL INFORMATION")
-    assert internal.cell(1, 1).text == "USD 450"
+    authorities = next(table for table in opened.tables if table.cell(0, 0).text == "AUTHORITIES")
+    assert authorities._tbl.tblPr.find(qn("w:tblpPr")) is None
+    assert internal._tbl.tblPr.find(qn("w:tblpPr")) is None
+    assert internal.cell(1, 1).text == "USD $450"
     assert internal.cell(2, 1).text == "001-26-NI"
     police = next(table for table in opened.tables if table.cell(0, 0).text == "POLICE REPORT: CONFIDENTIAL")
     assert police.cell(1, 0).text == ""
@@ -89,6 +93,19 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
         for paragraph in cell.paragraphs for run in paragraph.runs if run.text
     )
     assert pdf.stat().st_size > 1000 and word.stat().st_size > 1000
+
+
+def test_word_flow_tables_are_inline(monkeypatch, tmp_path):
+    monkeypatch.setattr(service, "STORAGE", tmp_path)
+    report = fake_report()
+    report.police_agency = "Policía de la Ciudad de Buenos Aires"
+    report.police_unit = "SUPERINTENDENCIA DE INVESTIGACIONES FEDERALES / DIRECCIÓN GENERAL DE DELITOS COMPLEJOS / DEPARTAMENTO DELITOS ECONÓMICOS"
+    report.court = "JUZGADO NACIONAL EN LO CRIMINAL Y CORRECCIONAL NRO. 3"
+    opened = Document(str(service.generate_docx(report, 1)))
+    authorities = next(table for table in opened.tables if table.cell(0, 0).text == "AUTHORITIES")
+    internal = next(table for table in opened.tables if table.cell(0, 0).text == "INTERNAL INFORMATION")
+    assert authorities._tbl.tblPr.find(qn("w:tblpPr")) is None
+    assert internal._tbl.tblPr.find(qn("w:tblpPr")) is None
 
 
 def test_word_appends_every_page_of_police_pdf(monkeypatch, tmp_path):
@@ -274,6 +291,17 @@ def test_court_without_colon_and_multiple_infringer_labels_are_detected():
     assert data["court"] == "JUZGADO FEDERAL Nro 3 DE CÓRDOBA"
     assert "MILENKA JIMENA SANDOVAL VÁSQUEZ" in data["infringers"]
     assert "Leonardo Favio RIZZELLI" in data["infringers"]
+    assert "argentino" not in data["infringers"].lower()
+
+
+def test_compact_police_date_is_detected_automatically():
+    from reportlab.pdfgen import canvas
+    from io import BytesIO
+    stream = BytesIO(); pdf = canvas.Canvas(stream)
+    pdf.drawString(20, 800, "DIVISIÓN ANTIFRAUDE")
+    pdf.drawString(20, 778, "FECHA: 27MAY26.-")
+    pdf.save(); stream.seek(0)
+    assert service.extract_police_pdf(stream)["operation_date"] == "2026-05-27"
 
 
 def test_report_values_include_imputados_and_detenidos():
@@ -383,8 +411,15 @@ def test_general_photos_are_rendered_before_brand_photos():
 
 
 def test_proposed_fees_does_not_repeat_currency():
-    assert service._format_proposed_fees("USD", "USD 675") == "USD 675"
-    assert service._format_proposed_fees("USD", "675") == "USD 675"
+    assert service._format_proposed_fees("USD", "USD 675") == "USD $675"
+    assert service._format_proposed_fees("USD", "675") == "USD $675"
+    assert service._format_proposed_fees("USD", "$675") == "USD $675"
+    assert service._format_proposed_fees("USD", "USD $$650") == "USD $650"
+
+
+def test_empty_nationality_label_is_removed_from_infringers():
+    value = "José Ibarra, DNI 94.819.779, Nacionalidad:, Estado Civil: Divorciado"
+    assert service._strip_nationality(value) == "José Ibarra, DNI 94.819.779, Estado Civil: Divorciado"
     assert service._format_proposed_fees("USD", "N/A") == "N/A"
 
 

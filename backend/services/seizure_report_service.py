@@ -7,6 +7,8 @@ from html import escape
 import json
 import mimetypes
 import re
+import shutil
+import subprocess
 import uuid
 import zipfile
 
@@ -92,6 +94,25 @@ def _english_report_date(value):
     day = value.day
     suffix = "th" if 10 < day % 100 < 14 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
     return f"{value.strftime('%B')} {day}{suffix}, {value.year}"
+
+
+def _strip_nationality(value):
+    """Quita la nacionalidad y conserva nombre, documento y demás datos útiles."""
+    text = str(value or "")
+    text = re.sub(
+        r"\bNacionalidad\s*:?\s*(?=[,;.-])[,;.-]*\s*",
+        "", text, flags=re.I,
+    )
+    text = re.sub(
+        r"\s*,?\s*(?:de\s+)?nacionalidad\s*:?\s+[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+\s*(?:[,;.]\s*-?)?",
+        "", text, flags=re.I,
+    )
+    text = re.sub(
+        r"\s*,?\s*(?:argentino|argentina|paraguayo|paraguaya|uruguayo|uruguaya|"
+        r"brasileño|brasileña|boliviano|boliviana|chileno|chilena|peruano|peruana)",
+        "", text, flags=re.I,
+    )
+    return re.sub(r"\s+([,;.])", r"\1", text).strip(" ,;.-")
 
 
 def brand_code(name: str | None) -> str:
@@ -413,7 +434,7 @@ def extract_police_pdf(path_or_bytes) -> dict:
         return " ".join(match.group(1).split()).strip(" .-") if match else None
 
     def section(label):
-        match = re.search(rf"(?:^|\n)\s*(?:{label})\s*:?\s*(.*?)(?=\n\s*(?:{labels})\s*:?\s*(?:\n|$)|$)", clean_text, re.I | re.S)
+        match = re.search(rf"(?:^|\n)\s*(?:{label})\s*:?\s*(.*?)(?=\n\s*(?:{labels})\s*:?|$)", clean_text, re.I | re.S)
         if not match:
             return None
         lines = [" ".join(line.split()).strip() for line in match.group(1).splitlines()]
@@ -429,7 +450,7 @@ def extract_police_pdf(path_or_bytes) -> dict:
             r"(?:BREVE\s+)?RESE[ÑN]A|OBSERVACIONES|G[ÉE]NESIS|FIRMA"
         )
         match = re.search(
-            rf"(?:^|\n)\s*(?:{label})\s*:?\s*(.*?)(?=\n\s*(?:{endings})\s*:?\s*(?:\n|$)|$)",
+            rf"(?:^|\n)\s*(?:{label})\s*:?\s*(.*?)(?=\n\s*(?:{endings})\s*:?|$)",
             clean_text,
             re.I | re.S,
         )
@@ -440,6 +461,27 @@ def extract_police_pdf(path_or_bytes) -> dict:
     numeric_date = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4})", date_text or "")
     if numeric_date:
         iso_date = f"{numeric_date.group(3)}-{int(numeric_date.group(2)):02d}-{int(numeric_date.group(1)):02d}"
+    if not iso_date:
+        compact_date = re.search(
+            r"\b(\d{1,2})\s*[-/.]?\s*(ENE|JAN|FEB|MAR|ABR|APR|MAY|JUN|JUL|AGO|AUG|SEP|SET|OCT|NOV|DIC|DEC)"
+            r"\s*[-/.]?\s*(\d{2}|\d{4})\b",
+            date_text or "", re.I,
+        )
+        if compact_date:
+            month_numbers = {
+                "ENE": 1, "JAN": 1, "FEB": 2, "MAR": 3, "ABR": 4, "APR": 4,
+                "MAY": 5, "JUN": 6, "JUL": 7, "AGO": 8, "AUG": 8,
+                "SEP": 9, "SET": 9, "OCT": 10, "NOV": 11, "DIC": 12, "DEC": 12,
+            }
+            day = int(compact_date.group(1))
+            month = month_numbers[compact_date.group(2).upper()]
+            year = int(compact_date.group(3))
+            if year < 100:
+                year += 2000
+            try:
+                iso_date = datetime(year, month, day).date().isoformat()
+            except ValueError:
+                iso_date = None
 
     places_text = section(r"(?:LUGAR(?:ES)?|DOMICILIO)")
     places = []
@@ -461,9 +503,13 @@ def extract_police_pdf(path_or_bytes) -> dict:
             value = compact(match.group(1))
             if value and value.casefold() not in {item.casefold() for item in infringer_parts}:
                 infringer_parts.append(value)
-    infringers = "; ".join(infringer_parts) or None
+    infringers = "; ".join(filter(None, (_strip_nationality(value) for value in infringer_parts))) or None
+    standalone_court = one(
+        r"(?:^|\n)\s*((?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\b[^:\n]{3,250})(?:\n|$)"
+    )
     court = (
         compact(section(r"MAGISTRADO(?:\s+(?:INTERVENTOR|INTERVINIENTE))?"))
+        or standalone_court
         or compact(section(r"(?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)(?:\s+INTERVINIENTE)?"))
         or one(r"(?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\s*:\s*([^\n]+)")
         or one(r"(?:^|\n)\s*INTERVIENE(?:N)?\s*:?\s*((?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\b[^\n]+)")
@@ -666,7 +712,7 @@ def _report_infringers(report):
     seen = set()
 
     def append(value):
-        normalized = " ".join(str(value or "").split()).strip(" .-")
+        normalized = _strip_nationality(" ".join(str(value or "").split()).strip(" .-"))
         # Algunos borradores anteriores se guardaron antes de que las secciones
         # del acta se delimitaran correctamente. Evita reproducir desde el
         # siguiente encabezado todo el resto del documento dentro de INFRINGERS.
@@ -754,6 +800,9 @@ def _format_proposed_fees(currency, value):
     if raw.upper() in {"N/A", "NA"}:
         return "N/A"
     currency = str(currency or "").strip().upper()
+    amount = re.sub(r"^(?:(?:USD|US\$|U\$S)\s*)?(?:\$\s*)*", "", raw, flags=re.I).strip()
+    if currency == "USD":
+        return f"USD ${amount}"
     return raw if not currency or raw.upper().startswith(f"{currency} ") else f"{currency} {raw}"
 
 
@@ -836,6 +885,14 @@ def _repeat_table_header(row):
     properties.append(header)
 
 
+def _make_table_inline(table):
+    """Evita que una tabla flotante se superponga con la siguiente al crecer."""
+    properties = table._tbl.tblPr
+    floating = properties.find(qn("w:tblpPr"))
+    if floating is not None:
+        properties.remove(floating)
+
+
 def _apply_open_sans_to_docx(doc):
     """Aplica Open Sans al texto existente y al generado desde la plantilla."""
     for style in doc.styles:
@@ -898,7 +955,7 @@ def _add_corporate_table(doc, title, rows):
     return table
 
 
-def generate_pdf(report, user_id):
+def _generate_pdf_reportlab(report, user_id):
     _register_report_fonts()
     output = STORAGE / f"report_{report.id}_{uuid.uuid4().hex}.pdf"
     styles = getSampleStyleSheet()
@@ -1042,10 +1099,12 @@ def generate_docx(report, user_id):
         _set_cell_text(target.cell(row, 1), values[key])
 
     authorities = doc.tables[2]
+    _make_table_inline(authorities)
     for row, key in ((1, "LAW ENFORCEMENT AGENCY"), (2, "JUDGE"), (5, "MEDIA"), (6, "POLITICS")):
         _set_cell_text(authorities.cell(row, 1), values[key])
 
     internal = doc.tables[3]
+    _make_table_inline(internal)
     _set_cell_text(internal.cell(1, 1), values["PROPOSED FEES"])
     _set_cell_text(internal.cell(2, 1), values["INTERNAL REFERENCE"])
 
@@ -1081,13 +1140,10 @@ def generate_docx(report, user_id):
     # original quede completo, legible y en el mismo orden al final del informe.
     source_documents, seen_documents = [], set()
     for item in report.files:
+        if item.kind != "document" or not item.include_in_report or item.mime_type != "application/pdf":
+            continue
         signature = (item.original_name, item.size_bytes)
-        if (
-            item.kind == "document"
-            and item.include_in_report
-            and item.mime_type == "application/pdf"
-            and signature not in seen_documents
-        ):
+        if signature not in seen_documents:
             source_documents.append(item)
             seen_documents.add(signature)
     if source_documents:
@@ -1120,6 +1176,28 @@ def generate_docx(report, user_id):
     _apply_disclaimer_typography(doc)
     doc.save(output)
     return output
+
+
+def generate_pdf(report, user_id):
+    """Convierte el Word canónico para que PDF y vista previa conserven su diseño."""
+    executable = shutil.which("libreoffice") or shutil.which("soffice")
+    if not executable:
+        raise HTTPException(500, "LibreOffice no está disponible para generar el PDF desde el Word")
+    word = generate_docx(report, user_id)
+    profile = Path("/tmp") / f"seizure-libreoffice-{uuid.uuid4().hex}"
+    try:
+        result = subprocess.run(
+            [executable, "--headless", f"-env:UserInstallation=file://{profile}",
+             "--convert-to", "pdf", "--outdir", str(STORAGE), str(word)],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        output = word.with_suffix(".pdf")
+        if result.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
+            raise HTTPException(500, "No se pudo convertir el Word corporativo a PDF")
+        return output
+    finally:
+        word.unlink(missing_ok=True)
+        shutil.rmtree(profile, ignore_errors=True)
 
 
 def register_version(db, report, path, fmt, user_id):
