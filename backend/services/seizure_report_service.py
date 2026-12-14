@@ -32,6 +32,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Cm, Pt, RGBColor
 
 from models.brand import Brand
@@ -76,6 +77,7 @@ TRANSITIONS = {
     "APROBACION": set(),
 }
 GENERAL_PHOTO_SCOPE = "__GENERAL__"
+MEDIA_IMPACT_PHOTO_SCOPE = "__MEDIA_IMPACT__"
 OPEN_SANS_DIR = PACKAGED_TEMPLATE_DIR / "fonts"
 
 
@@ -228,7 +230,7 @@ def transition(db, report, target, comment, user):
         raise HTTPException(409, f"Transición no permitida: {report.status} → {target}")
     if target in {"REVISION", "APROBACION"}:
         missing = []
-        photos = [row for row in report.files if row.kind == "photo"]
+        photos = [row for row in report.files if row.kind == "photo" and row.brand_name != MEDIA_IMPACT_PHOTO_SCOPE]
         documents = [row for row in report.files if row.kind == "document"]
         if not photos: missing.append("fotografías de la operación")
         if not documents: missing.append("acta o documentación policial")
@@ -305,7 +307,7 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
         if row.kind == "photo" and (
             not row.brand_name
             or (
-                row.brand_name != GENERAL_PHOTO_SCOPE
+                row.brand_name not in {GENERAL_PHOTO_SCOPE, MEDIA_IMPACT_PHOTO_SCOPE}
                 and row.brand_name.strip().casefold() not in product_brands
             )
         )
@@ -326,7 +328,7 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
     def belongs_to_product(source: SeizureFile, product: SeizureProduct) -> bool:
         if source.kind != "photo":
             return True
-        if source.brand_name == GENERAL_PHOTO_SCOPE:
+        if source.brand_name in {GENERAL_PHOTO_SCOPE, MEDIA_IMPACT_PHOTO_SCOPE}:
             return True
         return bool(
             source.brand_name
@@ -422,7 +424,7 @@ def extract_police_pdf(path_or_bytes) -> dict:
     labels = (
         r"ASUNTO|MAGISTRADO(?:\s+(?:INTERVENTOR|INTERVINIENTE))?|CAUSA|CAR[ÁA]TULA|FECHA(?:\s+DE\s+LA\s+OPERACI[ÓO]N)?|"
         r"JUZGADO(?:\s+INTERVINIENTE)?|FISCAL[IÍ]A(?:\s+INTERVINIENTE)?|TRIBUNAL(?:\s+INTERVINIENTE)?|"
-        r"DETENIDOS?|IMPUTADOS?|INVESTIGADOS?|DOMICILIO|LUGAR(?:ES)?|PERSONAL(?:\s+AFECTADO)?|"
+        r"DETENID[OA]S?|IMPUTAD[OA]S?|INVESTIGAD[OA]S?|DOMICILIO|LUGAR(?:ES)?|PERSONAL(?:\s+AFECTADO)?|"
         r"UNIDAD|DIVISI[ÓO]N|ORGANISMOS?(?:\s+(?:ACTUANTES|INTERVINIENTES?))?|"
         r"FUERZAS?\s+INTERVINIENTES?|INTERVINIENTES?|INTERVIENEN?|"
         r"RECURSOS|ELEMENTOS\s+SECUESTRADOS|SECUESTRO|"
@@ -446,7 +448,7 @@ def extract_police_pdf(path_or_bytes) -> dict:
     def people_section(label):
         """Lee listas de personas sin cortar por campos internos como Estado Civil o Domicilio."""
         endings = (
-            r"IMPUTADOS?|DETENIDOS?|INVESTIGADOS?|ELEMENTOS\s+SECUESTRADOS|SECUESTRO|"
+            r"IMPUTAD[OA]S?|DETENID[OA]S?|INVESTIGAD[OA]S?|ELEMENTOS\s+SECUESTRADOS|SECUESTRO|"
             r"(?:BREVE\s+)?RESE[ÑN]A|OBSERVACIONES|G[ÉE]NESIS|FIRMA"
         )
         match = re.search(
@@ -490,13 +492,13 @@ def extract_police_pdf(path_or_bytes) -> dict:
         places = [" ".join(value.split()) for value in numbered] if numbered else [" ".join(places_text.split())]
 
     infringer_parts = []
-    for infringer_label in (r"IMPUTADOS?", r"DETENIDOS?", r"INVESTIGADOS?"):
+    for infringer_label in (r"IMPUTAD[OA]S?", r"DETENID[OA]S?", r"INVESTIGAD[OA]S?"):
         value = compact(people_section(infringer_label))
         if value and value.casefold() not in {item.casefold() for item in infringer_parts}:
             infringer_parts.append(value)
     if not infringer_parts:
         for match in re.finditer(
-            r"(?:^|\n)\s*(?:IMPUTADOS?|DETENIDOS?|INVESTIGADOS?)\s*:?-?\s*([^\n]{3,500})",
+            r"(?:^|\n)\s*(?:IMPUTAD[OA]S?|DETENID[OA]S?|INVESTIGAD[OA]S?)\s*:?-?\s*([^\n]{3,500})",
             clean_text,
             re.I,
         ):
@@ -700,6 +702,20 @@ def parse_product_list_text(text: str) -> list[dict]:
     return list(unique.values())
 
 
+def parse_external_impact_text(text: str) -> dict:
+    """Lee un TXT con bloques `Media` y `Government` sin mezclar categorías."""
+    normalized = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    matches = list(re.finditer(r"(?im)^\s*(Media|Government)\s*:?\s*", normalized))
+    values = {"media_impact": None, "political_impact": None}
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(normalized)
+        value = normalized[match.end():end].strip()
+        key = "media_impact" if match.group(1).casefold() == "media" else "political_impact"
+        if value:
+            values[key] = value
+    return values
+
+
 def _photo_dimensions(path, max_w, max_h):
     with Image.open(path) as image: w, h = image.size
     scale = min(max_w / w, max_h / h)
@@ -737,7 +753,7 @@ def _report_infringers(report):
             normalized = "\n".join(numbered)
         else:
             normalized = re.sub(
-                r";\s*(?=(?:IMPUTADOS?|DETENIDOS?|INVESTIGADOS?)\b)",
+                r";\s*(?=(?:IMPUTAD[OA]S?|DETENID[OA]S?|INVESTIGAD[OA]S?)\b)",
                 "\n",
                 normalized,
                 flags=re.I,
@@ -818,9 +834,16 @@ def _format_case_origin(value):
 def _ordered_report_photos(report):
     """Conserva el orden de carga y coloca la evidencia general primero."""
     return sorted(
-        (item for item in report.files if item.kind == "photo" and item.include_in_report),
+        (item for item in report.files if item.kind == "photo" and item.include_in_report and getattr(item, "brand_name", None) != MEDIA_IMPACT_PHOTO_SCOPE),
         key=lambda photo: getattr(photo, "brand_name", None) != GENERAL_PHOTO_SCOPE,
     )
+
+
+def _media_impact_photos(report):
+    return [
+        item for item in report.files
+        if item.kind == "photo" and item.include_in_report and getattr(item, "brand_name", None) == MEDIA_IMPACT_PHOTO_SCOPE
+    ]
 
 
 def _report_sections(report):
@@ -849,6 +872,92 @@ def _set_cell_text(cell, text, *, color="000000", bold=False, size=9):
     run.font.size = Pt(size)
     run.font.color.rgb = RGBColor.from_string(color)
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+
+
+URL_PATTERN = re.compile(
+    r"https?://[^\s<>\"']+|(?:www\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?"
+    r"\.(?:com\.ar|org\.ar|gob\.ar|gov\.ar|net\.ar|com|org|net|info|io|co|ar)"
+    r"(?:/[^\s<>\"']*)?",
+    re.I,
+)
+
+
+def _add_docx_hyperlink(paragraph, text: str, target: str):
+    relationship_id = paragraph.part.relate_to(target, RT.HYPERLINK, is_external=True)
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), relationship_id)
+    hyperlink.set(qn("w:history"), "1")
+    run = OxmlElement("w:r")
+    properties = OxmlElement("w:rPr")
+    color = OxmlElement("w:color")
+    color.set(qn("w:val"), "0563C1")
+    underline = OxmlElement("w:u")
+    underline.set(qn("w:val"), "single")
+    fonts = OxmlElement("w:rFonts")
+    for attribute in ("ascii", "hAnsi", "eastAsia", "cs"):
+        fonts.set(qn(f"w:{attribute}"), "Open Sans")
+    size = OxmlElement("w:sz")
+    size.set(qn("w:val"), "22")
+    properties.extend((fonts, color, underline, size))
+    run.append(properties)
+    node = OxmlElement("w:t")
+    node.text = text
+    run.append(node)
+    hyperlink.append(run)
+    paragraph._p.append(hyperlink)
+
+
+def _set_cell_text_with_links(cell, text):
+    """Conserva el texto y convierte URLs web en enlaces activos."""
+    cell.text = ""
+    lines = str(text or "N/A").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for line_index, line in enumerate(lines):
+        paragraph = cell.paragraphs[0] if line_index == 0 else cell.add_paragraph()
+        cursor = 0
+        for match in URL_PATTERN.finditer(line):
+            if match.start() > cursor:
+                paragraph.add_run(line[cursor:match.start()])
+            visible = match.group(0).rstrip(".,;:)")
+            trailing = match.group(0)[len(visible):]
+            target = visible if visible.lower().startswith(("http://", "https://")) else f"https://{visible}"
+            _add_docx_hyperlink(paragraph, visible, target)
+            if trailing:
+                paragraph.add_run(trailing)
+            cursor = match.end()
+        if cursor < len(line):
+            paragraph.add_run(line[cursor:])
+        if not line:
+            paragraph.add_run("")
+    cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+
+
+def _external_links(text):
+    for match in URL_PATTERN.finditer(str(text or "")):
+        visible = match.group(0).rstrip(".,;:)")
+        target = visible if visible.lower().startswith(("http://", "https://")) else f"https://{visible}"
+        yield visible, target
+
+
+def _add_pdf_external_links(path, report):
+    """Añade anotaciones URI al PDF convertido cuando LibreOffice no las conserva."""
+    import fitz
+
+    links = list(_external_links(getattr(report, "media_impact", None)))
+    links.extend(_external_links(getattr(report, "political_impact", None)))
+    if not links:
+        return
+    document = fitz.open(path)
+    changed = False
+    try:
+        for page in document:
+            for visible, target in links:
+                for rectangle in page.search_for(visible):
+                    page.insert_link({"kind": fitz.LINK_URI, "from": rectangle, "uri": target})
+                    changed = True
+        if changed:
+            document.saveIncr()
+    finally:
+        document.close()
 
 
 def _set_report_body(cell, text):
@@ -1100,8 +1209,20 @@ def generate_docx(report, user_id):
 
     authorities = doc.tables[2]
     _make_table_inline(authorities)
-    for row, key in ((1, "LAW ENFORCEMENT AGENCY"), (2, "JUDGE"), (5, "MEDIA"), (6, "POLITICS")):
+    for row, key in ((1, "LAW ENFORCEMENT AGENCY"), (2, "JUDGE")):
         _set_cell_text(authorities.cell(row, 1), values[key])
+
+    media_cell = authorities.cell(5, 1)
+    _set_cell_text_with_links(media_cell, values["MEDIA"])
+    for photo in _media_impact_photos(report):
+        path = STORAGE / photo.stored_name
+        if not path.is_file():
+            continue
+        width, height = _photo_dimensions(path, 10.5 * cm, 8.0 * cm)
+        paragraph = media_cell.add_paragraph()
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
+    _set_cell_text_with_links(authorities.cell(6, 1), values["POLITICS"])
 
     internal = doc.tables[3]
     _make_table_inline(internal)
@@ -1194,6 +1315,7 @@ def generate_pdf(report, user_id):
         output = word.with_suffix(".pdf")
         if result.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
             raise HTTPException(500, "No se pudo convertir el Word corporativo a PDF")
+        _add_pdf_external_links(output, report)
         return output
     finally:
         word.unlink(missing_ok=True)

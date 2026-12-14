@@ -41,6 +41,62 @@ def test_brand_codes_from_corporate_catalogue():
     assert service.brand_code("Alo") == "AL"
 
 
+def test_external_impact_txt_maps_media_and_government_separately():
+    parsed = service.parse_external_impact_text(
+        "Media:\nhttps://noticias.example/operativo\nGovernment:\nMinisterio de Seguridad informó el procedimiento"
+    )
+    assert parsed == {
+        "media_impact": "https://noticias.example/operativo",
+        "political_impact": "Ministerio de Seguridad informó el procedimiento",
+    }
+
+
+def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypatch, tmp_path):
+    monkeypatch.setattr(service, "STORAGE", tmp_path)
+    Image.new("RGB", (640, 480), (20, 80, 130)).save(tmp_path / "news.jpg")
+    report = fake_report()
+    report.media_impact = "https://fenix951.com.ar/noticia.php?id=357247\nelindependiente.com.ar/pagina.php?id=386218"
+    report.political_impact = "https://www.argentina.gob.ar/noticias/operativo"
+    report.files = [SimpleNamespace(
+        kind="photo", include_in_report=True, stored_name="news.jpg", original_name="news.jpg",
+        brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE, caption=None, establishment=None,
+    )]
+    word = service.generate_docx(report, 1)
+    opened = Document(str(word))
+    assert opened.tables[2].cell(5, 1).text.startswith("https://fenix951.com.ar/noticia.php?id=357247")
+    hyperlink_targets = {
+        relationship.target_ref for relationship in opened.part.rels.values()
+        if relationship.reltype.endswith("/hyperlink")
+    }
+    assert "https://fenix951.com.ar/noticia.php?id=357247" in hyperlink_targets
+    assert "https://elindependiente.com.ar/pagina.php?id=386218" in hyperlink_targets
+    assert "https://www.argentina.gob.ar/noticias/operativo" in hyperlink_targets
+    pictures = next(table for table in opened.tables if table.cell(0, 0).text == "PICTURES OF THE OPERATION")
+    assert pictures.cell(1, 0).text == "N/A"
+    assert len(opened.inline_shapes) == 1
+    pdf = service.generate_pdf(report, 1)
+    pdf_targets = set()
+    for page in PdfReader(str(pdf)).pages:
+        for reference in page.get("/Annots", []):
+            annotation = reference.get_object()
+            action = annotation.get("/A") or {}
+            if action.get("/URI"):
+                pdf_targets.add(action["/URI"])
+    assert "https://fenix951.com.ar/noticia.php?id=357247" in pdf_targets
+    assert "https://elindependiente.com.ar/pagina.php?id=386218" in pdf_targets
+    assert "https://www.argentina.gob.ar/noticias/operativo" in pdf_targets
+
+
+def test_singular_feminine_imputada_is_included_in_infringers(monkeypatch):
+    class Page:
+        def extract_text(self):
+            return "IMPUTADA: María Ejemplo, DNI 12.345.678\nBREVE RESEÑA: Resultado positivo"
+
+    monkeypatch.setattr(service, "PdfReader", lambda _source: SimpleNamespace(pages=[Page()]))
+    extracted = service.extract_police_pdf(object())
+    assert "María Ejemplo" in extracted["infringers"]
+
+
 def test_official_reference_formats_and_emission_year(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'references.db'}")
     Base.metadata.create_all(engine)
@@ -547,6 +603,7 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
     (tmp_path / "puma.jpg").write_bytes(b"puma")
     (tmp_path / "nike.jpg").write_bytes(b"nike")
     (tmp_path / "general.jpg").write_bytes(b"general")
+    (tmp_path / "media.jpg").write_bytes(b"media")
     report.files.append(SeizureFile(
         kind="document", document_type="ACTA_POLICIAL", original_name="acta.pdf",
         stored_name="acta.pdf", mime_type="application/pdf", size_bytes=4,
@@ -556,6 +613,7 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
         SeizureFile(kind="photo", original_name="evidence.jpg", stored_name="puma.jpg", mime_type="image/jpeg", size_bytes=4, position=1, uploaded_by=user.id, brand_name="Puma"),
         SeizureFile(kind="photo", original_name="evidence.jpg", stored_name="nike.jpg", mime_type="image/jpeg", size_bytes=4, position=2, uploaded_by=user.id, brand_name="Nike"),
         SeizureFile(kind="photo", original_name="general.jpg", stored_name="general.jpg", mime_type="image/jpeg", size_bytes=7, position=3, uploaded_by=user.id, brand_name=service.GENERAL_PHOTO_SCOPE),
+        SeizureFile(kind="photo", original_name="media.jpg", stored_name="media.jpg", mime_type="image/jpeg", size_bytes=5, position=4, uploaded_by=user.id, brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE),
     ])
     db.commit(); db.refresh(report)
 
@@ -565,10 +623,10 @@ def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypa
     assert [[product.brand_name for product in row.products] for row in separated] == [["Puma"], ["Nike"]]
     assert [row.seized_goods_total for row in separated] == [12, 8]
     assert [row.brand_names for row in separated] == [["Puma"], ["Nike"]]
-    assert all(len(row.files) == 3 for row in separated)
+    assert all(len(row.files) == 4 for row in separated)
     assert [[file.brand_name for file in row.files if file.kind == "photo"] for row in separated] == [
-        ["Puma", service.GENERAL_PHOTO_SCOPE],
-        ["Nike", service.GENERAL_PHOTO_SCOPE],
+        ["Puma", service.GENERAL_PHOTO_SCOPE, service.MEDIA_IMPACT_PHOTO_SCOPE],
+        ["Nike", service.GENERAL_PHOTO_SCOPE, service.MEDIA_IMPACT_PHOTO_SCOPE],
     ]
     assert all(row.status == "BORRADOR" for row in separated)
     assert len({row.generation_group for row in separated}) == 1

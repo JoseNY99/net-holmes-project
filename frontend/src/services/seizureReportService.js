@@ -18,6 +18,10 @@ export const extractSeizureProductList = (file) => {
   const body = new FormData(); body.append('file', file);
   return api.post('/api/seizure-reports/extract/product-list', body, { headers: { 'Content-Type': 'multipart/form-data' } });
 };
+export const extractSeizureExternalImpact = (file) => {
+  const body = new FormData(); body.append('file', file);
+  return api.post('/api/seizure-reports/extract/external-impact', body, { headers: { 'Content-Type': 'multipart/form-data' } });
+};
 const upload = async (id, kind, files) => {
   const responses = [];
   for (const file of Array.from(files)) {

@@ -130,6 +130,23 @@ async def extract_product_list(file: UploadFile = File(...), _user: User = Depen
         raise HTTPException(422, "No se pudo leer el listado de cantidades y precios") from exc
 
 
+@router.post("/extract/external-impact")
+async def extract_external_impact(file: UploadFile = File(...), _user: User = Depends(get_current_user)):
+    content = await file.read()
+    if not content or len(content) > 2 * 1024 * 1024:
+        raise HTTPException(413, "El TXT debe pesar entre 1 byte y 2 MB")
+    if file.content_type not in {"text/plain", "application/octet-stream", None} and not (file.filename or "").lower().endswith(".txt"):
+        raise HTTPException(415, "Se requiere un archivo TXT")
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = content.decode("latin-1")
+    values = service.parse_external_impact_text(text)
+    if not any(values.values()):
+        raise HTTPException(422, "El TXT debe incluir Media: y/o Government:")
+    return values
+
+
 @router.delete("/{report_id}/files/{file_id}", status_code=204)
 def delete_file(report_id: int, file_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     _require_edit_access(service.get_report(db, report_id), user)
