@@ -71,10 +71,20 @@ def test_external_impact_uses_latest_capture_for_reloaded_url():
     assert service._external_impact_photos(report, service.MEDIA_IMPACT_PHOTO_SCOPE) == [new]
 
 
+def test_external_impact_discards_legacy_full_page_capture(monkeypatch, tmp_path):
+    monkeypatch.setattr(service, "STORAGE", tmp_path)
+    Image.new("RGB", (1280, 900), "white").save(tmp_path / "legacy.jpg")
+    Image.new("RGB", (1100, 180), "white").save(tmp_path / "title.jpg")
+    legacy = SimpleNamespace(kind="photo", include_in_report=True, brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE, caption="https://example.com/legacy", stored_name="legacy.jpg")
+    title = SimpleNamespace(kind="photo", include_in_report=True, brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE, caption="https://example.com/title", stored_name="title.jpg")
+    report = SimpleNamespace(files=[legacy, title])
+    assert service._external_impact_photos(report, service.MEDIA_IMPACT_PHOTO_SCOPE) == [title]
+
+
 def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "STORAGE", tmp_path)
-    Image.new("RGB", (640, 480), (20, 80, 130)).save(tmp_path / "news.jpg")
-    Image.new("RGB", (640, 480), (30, 110, 80)).save(tmp_path / "politics.jpg")
+    Image.new("RGB", (640, 120), (20, 80, 130)).save(tmp_path / "news.jpg")
+    Image.new("RGB", (640, 120), (30, 110, 80)).save(tmp_path / "politics.jpg")
     report = fake_report()
     report.media_impact = "https://fenix951.com.ar/noticia.php?id=357247\nelindependiente.com.ar/pagina.php?id=386218"
     report.political_impact = "https://www.argentina.gob.ar/noticias/operativo"

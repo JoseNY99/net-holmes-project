@@ -854,6 +854,7 @@ def _external_impact_photos(report, scope):
     rows = [
         item for item in report.files
         if item.kind == "photo" and item.include_in_report and getattr(item, "brand_name", None) == scope
+        and _external_capture_is_usable(item)
     ]
     # Si el TXT se vuelve a cargar, conserva para cada URL la captura más
     # reciente y evita que el documento reutilice una imagen anterior vacía.
@@ -865,6 +866,19 @@ def _external_impact_photos(report, scope):
         seen.add(key)
         selected.append(item)
     return list(reversed(selected))
+
+
+def _external_capture_is_usable(item) -> bool:
+    """Excluye capturas antiguas de página completa que generan grandes cuadros vacíos."""
+    path = STORAGE / str(getattr(item, "stored_name", "") or "")
+    if not path.is_file():
+        return True
+    try:
+        with Image.open(path) as image:
+            width, height = image.size
+        return bool(height and width / height >= 2.0)
+    except Exception:
+        return False
 
 
 def _report_sections(report):
