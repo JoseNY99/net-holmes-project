@@ -81,6 +81,12 @@ def test_external_impact_discards_legacy_full_page_capture(monkeypatch, tmp_path
     assert service._external_impact_photos(report, service.MEDIA_IMPACT_PHOTO_SCOPE) == [title]
 
 
+def test_external_title_falls_back_to_readable_url_slug():
+    assert service._title_from_external_url(
+        "https://argentina.gob.ar/noticias/en-la-rioja-incautaron-mercaderia-de-origen-extranjero"
+    ) == "En la rioja incautaron mercaderia de origen extranjero"
+
+
 def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "STORAGE", tmp_path)
     Image.new("RGB", (640, 120), (20, 80, 130)).save(tmp_path / "news.jpg")
@@ -112,7 +118,8 @@ def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypa
     assert "https://www.argentina.gob.ar/noticias/operativo" in hyperlink_targets
     pictures = next(table for table in opened.tables if table.cell(0, 0).text == "PICTURES OF THE OPERATION")
     assert pictures.cell(1, 0).text == "N/A"
-    assert len(opened.inline_shapes) == 2
+    # Una captura MEDIA, una tarjeta para el enlace sin captura y una captura POLITICS.
+    assert len(opened.inline_shapes) == 3
     pdf = service.generate_pdf(report, 1)
     pdf_targets = set()
     for page in PdfReader(str(pdf)).pages:

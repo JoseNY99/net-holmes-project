@@ -11,9 +11,10 @@ import shutil
 import subprocess
 import uuid
 import zipfile
+from urllib.parse import unquote, urlparse
 
 from fastapi import HTTPException, UploadFile
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 import pytesseract
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
@@ -881,6 +882,55 @@ def _external_capture_is_usable(item) -> bool:
         return False
 
 
+def _external_impact_titles(report, scope):
+    """Obtiene el último título conocido para cada URL, incluso de capturas antiguas."""
+    titles = {}
+    for item in report.files:
+        if item.kind != "photo" or getattr(item, "brand_name", None) != scope:
+            continue
+        url = str(getattr(item, "caption", "") or "").strip()
+        title = str(getattr(item, "establishment", "") or "").strip()
+        if url and title:
+            titles[url] = title
+    return titles
+
+
+def _title_from_external_url(url):
+    slug = unquote(urlparse(str(url or "")).path.rstrip("/").rsplit("/", 1)[-1])
+    title = re.sub(r"[-_]+", " ", slug).strip()
+    return title[:1].upper() + title[1:] if title else "Título de la publicación"
+
+
+def _external_title_card(title):
+    """Crea una tarjeta compacta cuando producción no puede capturar el sitio."""
+    font_path = OPEN_SANS_DIR / "OpenSans-Bold.ttf"
+    font = ImageFont.truetype(str(font_path), 42)
+    width, horizontal_padding, vertical_padding = 1100, 42, 30
+    max_text_width = width - horizontal_padding * 2
+    words, lines, current = str(title or "Título de la publicación").split(), [], ""
+    probe = Image.new("RGB", (1, 1), "white")
+    drawer = ImageDraw.Draw(probe)
+    for word in words:
+        candidate = f"{current} {word}".strip()
+        if current and drawer.textbbox((0, 0), candidate, font=font)[2] > max_text_width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    lines.append(current or "Título de la publicación")
+    line_height = 54
+    height = vertical_padding * 2 + line_height * len(lines)
+    image = Image.new("RGB", (width, height), "white")
+    drawer = ImageDraw.Draw(image)
+    drawer.rectangle((0, 0, width - 1, height - 1), outline="#D6DCE2", width=2)
+    for index, line in enumerate(lines):
+        drawer.text((horizontal_padding, vertical_padding + index * line_height), line, font=font, fill="#202020")
+    stream = BytesIO()
+    image.save(stream, format="JPEG", quality=94)
+    stream.seek(0)
+    return stream, width, height
+
+
 def _report_sections(report):
     values = dict(_report_values(report))
     return [
@@ -966,10 +1016,11 @@ def _set_cell_text_with_links(cell, text):
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
 
 
-def _set_external_impact_cell(cell, text, photos):
+def _set_external_impact_cell(cell, text, photos, titles=None):
     """Inserta cada captura automática junto con el enlace que la originó."""
     cell.text = ""
     links = list(_external_links(text))
+    titles = titles or {}
     used_photo_ids = set()
     for link_index, (visible, target_url) in enumerate(links):
         link_paragraph = cell.paragraphs[0] if link_index == 0 else cell.add_paragraph()
@@ -995,6 +1046,17 @@ def _set_external_impact_cell(cell, text, photos):
                 paragraph.paragraph_format.space_after = Pt(10)
                 paragraph.paragraph_format.keep_together = True
                 paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
+        else:
+            title = titles.get(target_url) or titles.get(visible) or _title_from_external_url(target_url)
+            image, image_width, image_height = _external_title_card(title)
+            display_width = 10.5
+            display_height = display_width * image_height / image_width
+            paragraph = cell.add_paragraph()
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            paragraph.paragraph_format.space_before = Pt(0)
+            paragraph.paragraph_format.space_after = Pt(10)
+            paragraph.paragraph_format.keep_together = True
+            paragraph.add_run().add_picture(image, width=Cm(display_width), height=Cm(display_height))
     if not links:
         _set_cell_text(cell, text)
     for photo in photos:
@@ -1325,10 +1387,12 @@ def generate_docx(report, user_id):
     _set_external_impact_cell(
         authorities.cell(5, 1), values["MEDIA"],
         _external_impact_photos(report, MEDIA_IMPACT_PHOTO_SCOPE),
+        _external_impact_titles(report, MEDIA_IMPACT_PHOTO_SCOPE),
     )
     _set_external_impact_cell(
         authorities.cell(6, 1), values["POLITICS"],
         _external_impact_photos(report, POLITICAL_IMPACT_PHOTO_SCOPE),
+        _external_impact_titles(report, POLITICAL_IMPACT_PHOTO_SCOPE),
     )
 
     internal = doc.tables[3]
