@@ -877,7 +877,9 @@ def _external_capture_is_usable(item) -> bool:
     try:
         with Image.open(path) as image:
             width, height = image.size
-        return bool(height and width / height >= 2.0)
+        # Las capturas nuevas están recortadas a un ancho máximo de 1100 px y
+        # pueden ser verticales porque incluyen título, resumen, fecha y foto.
+        return bool(height and (width <= 1200 or width / height >= 2.0))
     except Exception:
         return False
 

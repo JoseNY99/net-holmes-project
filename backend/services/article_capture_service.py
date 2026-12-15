@@ -47,44 +47,88 @@ def _clean_title_capture(page, title: str) -> bytes:
     return page.locator("#title-card").screenshot(type="jpeg", quality=94, animations="disabled")
 
 
-def _article_image_capture(page) -> bytes | None:
-    """Obtiene la primera imagen editorial visible y evita logos o íconos pequeños."""
+def _article_image(page, after_y=0):
+    """Ubica la primera imagen editorial visible y evita logos o íconos pequeños."""
     candidates = page.locator("article img, main img")
     for index in range(min(candidates.count(), 15)):
         candidate = candidates.nth(index)
         try:
             if not candidate.is_visible(timeout=500):
                 continue
-            candidate.scroll_into_view_if_needed(timeout=1000)
             box = candidate.bounding_box()
-            if not box or box.get("width", 0) < 320 or box.get("height", 0) < 160:
+            if (not box or box.get("width", 0) < 320 or box.get("height", 0) < 160
+                    or box.get("y", 0) <= after_y):
                 continue
-            return candidate.screenshot(type="jpeg", quality=90, animations="disabled")
+            # Conserva la posición original para recortar la cabecera. Al
+            # desplazar la página, Playwright devuelve coordenadas de viewport.
+            candidate.scroll_into_view_if_needed(timeout=3000)
+            page.wait_for_timeout(250)
+            return candidate, box
         except Exception:
             continue
     return None
 
 
-def _combine_title_and_article_image(title_content: bytes, article_content: bytes | None) -> bytes:
-    """Compone una evidencia compacta con el título arriba y la imagen editorial debajo."""
-    if not article_content:
-        return title_content
-    with Image.open(BytesIO(title_content)) as source_title:
-        title = source_title.convert("RGB")
-    with Image.open(BytesIO(article_content)) as source_article:
-        article = source_article.convert("RGB")
-    canvas_width = 1100
-    # La relación final se mantiene ancha para que Word, PDF y vista previa no
-    # la confundan con las capturas antiguas de página completa.
-    title.thumbnail((canvas_width, 210), Image.Resampling.LANCZOS)
-    article.thumbnail((canvas_width, 300), Image.Resampling.LANCZOS)
-    gap = 12
-    canvas = Image.new("RGB", (canvas_width, title.height + gap + article.height), "white")
-    canvas.paste(title, ((canvas_width - title.width) // 2, 0))
-    canvas.paste(article, ((canvas_width - article.width) // 2, title.height + gap))
+def _find_article_heading(page):
+    """Elige el H1 periodístico y descarta encabezados institucionales ocultos."""
+    candidates = page.locator("article h1, main h1, h1")
+    matches = []
+    for index in range(min(candidates.count(), 10)):
+        heading = candidates.nth(index)
+        try:
+            if not heading.is_visible(timeout=300):
+                continue
+            title = " ".join(heading.inner_text(timeout=500).split())
+            box = heading.bounding_box()
+            if _is_usable_heading(title, box):
+                matches.append((len(title), heading, title, box))
+        except Exception:
+            continue
+    return max(matches, key=lambda match: match[0])[1:] if matches else (None, "", None)
+
+
+def _article_header_clip(heading_box: dict, image_box: dict, page_width: float) -> dict:
+    """Recorta título, resumen y fecha hasta el comienzo de la foto principal."""
+    left = max(0, min(heading_box["x"], image_box["x"]) - 18)
+    right = min(page_width, max(
+        heading_box["x"] + heading_box["width"],
+        image_box["x"] + image_box["width"],
+    ) + 18)
+    if right - left > 1100:
+        right = left + 1100
+    top = max(0, heading_box["y"] - 18)
+    bottom = min(image_box["y"] - 8, top + 650)
+    return {"x": left, "y": top, "width": right - left, "height": bottom - top}
+
+
+def _stack_article_preview(header_content: bytes, image_content: bytes) -> bytes:
+    """Une la cabecera real con la foto principal en un recorte compacto."""
+    with Image.open(BytesIO(header_content)) as source:
+        header = source.convert("RGB")
+    with Image.open(BytesIO(image_content)) as source:
+        article = source.convert("RGB")
+    width = min(1100, max(header.width, article.width))
+    header.thumbnail((width, 650), Image.Resampling.LANCZOS)
+    article.thumbnail((width, 700), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (width, header.height + article.height), "white")
+    canvas.paste(header, ((width - header.width) // 2, 0))
+    canvas.paste(article, ((width - article.width) // 2, header.height))
     output = BytesIO()
-    canvas.save(output, format="JPEG", quality=92)
+    canvas.save(output, format="JPEG", quality=90)
     return output.getvalue()
+
+
+def _article_preview_capture(page, heading, heading_box: dict) -> bytes:
+    """Captura la cabecera real de la nota; si no hay foto, conserva solo el título."""
+    article_image = _article_image(page, heading_box["y"] + heading_box["height"])
+    if not article_image:
+        return heading.screenshot(type="jpeg", quality=92, animations="disabled")
+    image, image_box = article_image
+    page_width = page.evaluate("() => document.documentElement.scrollWidth")
+    clip = _article_header_clip(heading_box, image_box, page_width)
+    header_content = page.screenshot(type="jpeg", quality=90, animations="disabled", clip=clip)
+    image_content = image.screenshot(type="jpeg", quality=90, animations="disabled")
+    return _stack_article_preview(header_content, image_content)
 
 
 def capture_article_previews(urls: list[str]) -> list[dict]:
@@ -112,24 +156,18 @@ def capture_article_previews(urls: list[str]) -> list[dict]:
                     page.goto(url, wait_until="domcontentloaded", timeout=20000)
                     page.wait_for_timeout(1200)
                     _dismiss_obstructions(page)
-                    heading = page.locator("article h1, main h1, h1").first
-                    title = ""
+                    heading, title, heading_box = _find_article_heading(page)
                     image = None
-                    if heading.count() and heading.is_visible(timeout=1500):
-                        title = " ".join(heading.inner_text(timeout=1500).split())
+                    if heading:
                         heading.scroll_into_view_if_needed(timeout=1500)
-                    heading_box = heading.bounding_box() if title else None
                     body_text = page.locator("body").inner_text(timeout=2500)
                     fallback_title = title or " ".join(page.title().split()) or parsed.hostname
                     blocked = _is_automated_access_block(body_text)
-                    article_image = None if blocked else _article_image_capture(page)
                     if blocked or not _is_usable_heading(title, heading_box):
                         title = fallback_title
                         image = _clean_title_capture(page, title)
                     else:
-                        image = heading.screenshot(type="jpeg", quality=92, animations="disabled")
-                    if not blocked:
-                        image = _combine_title_and_article_image(image, article_image)
+                        image = _article_preview_capture(page, heading, heading_box)
                     results.append({
                         "url": url, "title": title or page.title(), "content": image,
                         "filename": f"media_capture_{index + 1}.jpg",
