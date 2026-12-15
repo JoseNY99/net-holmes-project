@@ -2,6 +2,8 @@
 
 from io import BytesIO
 from pathlib import Path
+import asyncio
+import base64
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -17,6 +19,7 @@ from schemas.seizure_report import (
     SeizureReportIn, SeizureReportOut, TransitionIn,
 )
 from services import seizure_report_service as service
+from services.article_capture_service import capture_article_previews
 
 router = APIRouter(prefix="/api/seizure-reports", tags=["Informes de Allanamiento"])
 logger = logging.getLogger(__name__)
@@ -144,7 +147,30 @@ async def extract_external_impact(file: UploadFile = File(...), _user: User = De
     values = service.parse_external_impact_text(text)
     if not any(values.values()):
         raise HTTPException(422, "El TXT debe incluir Media: y/o Government:")
-    return values
+    capture_requests = [
+        *[("media", target) for _visible, target in service._external_links(values.get("media_impact"))],
+        *[("politics", target) for _visible, target in service._external_links(values.get("political_impact"))],
+    ]
+    captured = await asyncio.to_thread(capture_article_previews, [url for _section, url in capture_requests])
+    captured_with_section = [
+        {**row, "section": section}
+        for (section, _url), row in zip(capture_requests, captured)
+    ]
+    return {
+        **values,
+        "captures": [
+            {
+                "url": row["url"], "title": row.get("title"), "filename": row["filename"],
+                "section": row["section"],
+                "mime_type": "image/jpeg", "base64": base64.b64encode(row["content"]).decode("ascii"),
+            }
+            for row in captured_with_section if row.get("content")
+        ],
+        "capture_errors": [
+            {"url": row["url"], "error": row.get("error", "No se pudo capturar")}
+            for row in captured_with_section if not row.get("content")
+        ],
+    }
 
 
 @router.delete("/{report_id}/files/{file_id}", status_code=204)
@@ -204,7 +230,11 @@ def download(report_id: int, fmt: str, db: Session = Depends(get_db), user: User
         raise HTTPException(500, f"El archivo {fmt.upper()} no fue generado correctamente")
     service.register_version(db,report,path,fmt,user.id)
     media="application/pdf" if fmt=="pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    return FileResponse(path,media_type=media,filename=f"{report.internal_reference or f'INFORME-{report.id}'}_SEIZURE_REPORT.{fmt}")
+    return FileResponse(
+        path, media_type=media,
+        filename=f"{report.internal_reference or f'INFORME-{report.id}'}_SEIZURE_REPORT.{fmt}",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache", "Expires": "0"},
+    )
 
 
 @router.post("/{report_id}/generate")

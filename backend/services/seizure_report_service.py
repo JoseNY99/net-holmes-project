@@ -78,6 +78,8 @@ TRANSITIONS = {
 }
 GENERAL_PHOTO_SCOPE = "__GENERAL__"
 MEDIA_IMPACT_PHOTO_SCOPE = "__MEDIA_IMPACT__"
+POLITICAL_IMPACT_PHOTO_SCOPE = "__POLITICAL_IMPACT__"
+EXTERNAL_IMPACT_PHOTO_SCOPES = {MEDIA_IMPACT_PHOTO_SCOPE, POLITICAL_IMPACT_PHOTO_SCOPE}
 OPEN_SANS_DIR = PACKAGED_TEMPLATE_DIR / "fonts"
 
 
@@ -230,7 +232,7 @@ def transition(db, report, target, comment, user):
         raise HTTPException(409, f"Transición no permitida: {report.status} → {target}")
     if target in {"REVISION", "APROBACION"}:
         missing = []
-        photos = [row for row in report.files if row.kind == "photo" and row.brand_name != MEDIA_IMPACT_PHOTO_SCOPE]
+        photos = [row for row in report.files if row.kind == "photo" and row.brand_name not in EXTERNAL_IMPACT_PHOTO_SCOPES]
         documents = [row for row in report.files if row.kind == "document"]
         if not photos: missing.append("fotografías de la operación")
         if not documents: missing.append("acta o documentación policial")
@@ -307,7 +309,7 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
         if row.kind == "photo" and (
             not row.brand_name
             or (
-                row.brand_name not in {GENERAL_PHOTO_SCOPE, MEDIA_IMPACT_PHOTO_SCOPE}
+                row.brand_name not in {GENERAL_PHOTO_SCOPE, *EXTERNAL_IMPACT_PHOTO_SCOPES}
                 and row.brand_name.strip().casefold() not in product_brands
             )
         )
@@ -328,7 +330,7 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
     def belongs_to_product(source: SeizureFile, product: SeizureProduct) -> bool:
         if source.kind != "photo":
             return True
-        if source.brand_name in {GENERAL_PHOTO_SCOPE, MEDIA_IMPACT_PHOTO_SCOPE}:
+        if source.brand_name in {GENERAL_PHOTO_SCOPE, *EXTERNAL_IMPACT_PHOTO_SCOPES}:
             return True
         return bool(
             source.brand_name
@@ -423,8 +425,9 @@ def extract_police_pdf(path_or_bytes) -> dict:
 
     labels = (
         r"ASUNTO|MAGISTRADO(?:\s+(?:INTERVENTOR|INTERVINIENTE))?|CAUSA|CAR[ÁA]TULA|FECHA(?:\s+DE\s+LA\s+OPERACI[ÓO]N)?|"
-        r"JUZGADO(?:\s+INTERVINIENTE)?|FISCAL[IÍ]A(?:\s+INTERVINIENTE)?|TRIBUNAL(?:\s+INTERVINIENTE)?|"
+        r"JUZGADO(?:\s+INTERVINIENTE)?|FISCAL[IÍ]A(?:\s+INTERVINIENTE)?|TRIBUNAL(?:\s+INTERVINIENTE)?|AUTORIDAD(?:\s+JUDICIAL)?|"
         r"DETENID[OA]S?|IMPUTAD[OA]S?|INVESTIGAD[OA]S?|DOMICILIO|LUGAR(?:ES)?|PERSONAL(?:\s+AFECTADO)?|"
+        r"OBJETIVO(?:S|\s+DEL\s+PROCEDIMIENTO)?|DIRECCI[ÓO]N(?:ES)?|UBICACI[ÓO]N(?:ES)?|"
         r"UNIDAD|DIVISI[ÓO]N|ORGANISMOS?(?:\s+(?:ACTUANTES|INTERVINIENTES?))?|"
         r"FUERZAS?\s+INTERVINIENTES?|INTERVINIENTES?|INTERVIENEN?|"
         r"RECURSOS|ELEMENTOS\s+SECUESTRADOS|SECUESTRO|"
@@ -449,7 +452,9 @@ def extract_police_pdf(path_or_bytes) -> dict:
         """Lee listas de personas sin cortar por campos internos como Estado Civil o Domicilio."""
         endings = (
             r"IMPUTAD[OA]S?|DETENID[OA]S?|INVESTIGAD[OA]S?|ELEMENTOS\s+SECUESTRADOS|SECUESTRO|"
-            r"(?:BREVE\s+)?RESE[ÑN]A|OBSERVACIONES|G[ÉE]NESIS|FIRMA"
+            r"JUZGADO(?:\s+INTERVINIENTE)?|FISCAL[IÍ]A(?:\s+INTERVINIENTE)?|TRIBUNAL(?:\s+INTERVINIENTE)?|"
+            r"ORGANISMOS?(?:\s+(?:ACTUANTES|INTERVINIENTES?))?|FUERZAS?\s+INTERVINIENTES?|"
+            r"PERSONAL(?:\s+AFECTADO)?|RECURSOS|(?:BREVE\s+)?RESE[ÑN]A|OBSERVACIONES|G[ÉE]NESIS|FIRMA"
         )
         match = re.search(
             rf"(?:^|\n)\s*(?:{label})\s*:?\s*(.*?)(?=\n\s*(?:{endings})\s*:?|$)",
@@ -485,7 +490,11 @@ def extract_police_pdf(path_or_bytes) -> dict:
             except ValueError:
                 iso_date = None
 
-    places_text = section(r"(?:LUGAR(?:ES)?|DOMICILIO)")
+    places_text = (
+        section(r"(?:LUGAR(?:ES)?(?:\s+DEL\s+PROCEDIMIENTO)?|DOMICILIO(?:S)?\s+(?:DEL|DE\s+LOS?)\s+(?:OBJETIVO|ALLANAMIENTO)|OBJETIVO(?:S|\s+DEL\s+PROCEDIMIENTO)?|UBICACI[ÓO]N(?:ES)?)")
+        or section(r"LUGAR(?:ES)?")
+        or section(r"DOMICILIO")
+    )
     places = []
     if places_text:
         numbered = re.findall(r"(?:^|\n)\s*\d+[).]\s*(.+?)(?=\n\s*\d+[).]|$)", places_text, re.S)
@@ -512,7 +521,7 @@ def extract_police_pdf(path_or_bytes) -> dict:
     court = (
         compact(section(r"MAGISTRADO(?:\s+(?:INTERVENTOR|INTERVINIENTE))?"))
         or standalone_court
-        or compact(section(r"(?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)(?:\s+INTERVINIENTE)?"))
+        or compact(section(r"(?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL|AUTORIDAD(?:\s+JUDICIAL)?)(?:\s+INTERVINIENTE)?"))
         or one(r"(?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\s*:\s*([^\n]+)")
         or one(r"(?:^|\n)\s*INTERVIENE(?:N)?\s*:?\s*((?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\b[^\n]+)")
         or one(r"(?:^|\n)\s*((?:JUZGADO|FISCAL[IÍ]A|TRIBUNAL)\b[^\n]{3,250})")
@@ -520,12 +529,14 @@ def extract_police_pdf(path_or_bytes) -> dict:
     seizure = section(r"(?:ELEMENTOS\s+SECUESTRADOS|SECUESTRO)")
     # La reseña conserva sus saltos y puntuación porque se reproduce como
     # cuerpo principal del informe policial en el Word.
-    summary = section(r"(?:BREVE\s+)?RESE[ÑN]A")
+    summary = (section(r"(?:BREVE\s+)?RESE[ÑN]A") or "").rstrip(" .-") or None
     subject = compact(section(r"ASUNTO"))
     intervening_section = section(
         r"(?:ORGANISMOS?(?:\s+(?:ACTUANTES|INTERVINIENTES?))?|FUERZAS?\s+INTERVINIENTES?|INTERVINIENTES?)"
     )
-    explicit_unit = compact(section(r"(?:UNIDAD|DIVISI[ÓO]N)"))
+    explicit_unit = one(r"(?:^|\n)\s*((?:UNIDAD|DIVISI[ÓO]N)\b[^\n]{2,250})")
+    if explicit_unit and re.match(r"UNIDAD\s*:", explicit_unit, re.I):
+        explicit_unit = re.sub(r"^UNIDAD\s*:\s*", "", explicit_unit, flags=re.I)
     intervening_lines = []
     for raw_line in (intervening_section or "").splitlines():
         line = raw_line.strip(" .-")
@@ -582,7 +593,7 @@ def extract_police_pdf(path_or_bytes) -> dict:
     # prioridad y se conserva completo, aunque incluya entidades no policiales.
     # Si no existe la sección, el campo queda vacío para revisión humana.
     police_agency = intervening_agencies
-    police_unit = explicit_unit or (" / ".join(dict.fromkeys(institution_lines)) or None)
+    police_unit = (" / ".join(dict.fromkeys(institution_lines)) or explicit_unit or None)
 
     city = province = None
     location_match = re.search(r"localidad\s+de\s+([^,]+),\s*(?:Provincia(?:\s+de)?\s+)?([^,.]+)", places_text or subject or "", re.I)
@@ -834,15 +845,15 @@ def _format_case_origin(value):
 def _ordered_report_photos(report):
     """Conserva el orden de carga y coloca la evidencia general primero."""
     return sorted(
-        (item for item in report.files if item.kind == "photo" and item.include_in_report and getattr(item, "brand_name", None) != MEDIA_IMPACT_PHOTO_SCOPE),
+        (item for item in report.files if item.kind == "photo" and item.include_in_report and getattr(item, "brand_name", None) not in EXTERNAL_IMPACT_PHOTO_SCOPES),
         key=lambda photo: getattr(photo, "brand_name", None) != GENERAL_PHOTO_SCOPE,
     )
 
 
-def _media_impact_photos(report):
+def _external_impact_photos(report, scope):
     return [
         item for item in report.files
-        if item.kind == "photo" and item.include_in_report and getattr(item, "brand_name", None) == MEDIA_IMPACT_PHOTO_SCOPE
+        if item.kind == "photo" and item.include_in_report and getattr(item, "brand_name", None) == scope
     ]
 
 
@@ -928,6 +939,43 @@ def _set_cell_text_with_links(cell, text):
             paragraph.add_run(line[cursor:])
         if not line:
             paragraph.add_run("")
+    cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+
+
+def _set_external_impact_cell(cell, text, photos):
+    """Inserta cada captura automática junto con el enlace que la originó."""
+    cell.text = ""
+    links = list(_external_links(text))
+    used_photo_ids = set()
+    for link_index, (visible, target_url) in enumerate(links):
+        link_paragraph = cell.paragraphs[0] if link_index == 0 else cell.add_paragraph()
+        _add_docx_hyperlink(link_paragraph, visible, target_url)
+        photo = next((
+            item for item in photos
+            if id(item) not in used_photo_ids
+            and str(getattr(item, "caption", "") or "").strip() in {visible, target_url}
+        ), None)
+        if photo is None and link_index < len(photos):
+            photo = photos[link_index]
+        if photo is not None:
+            used_photo_ids.add(id(photo))
+            path = STORAGE / photo.stored_name
+            if path.is_file():
+                width, height = _photo_dimensions(path, 10.5 * cm, 8.0 * cm)
+                paragraph = cell.add_paragraph()
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
+    if not links:
+        _set_cell_text(cell, text)
+    for photo in photos:
+        if id(photo) in used_photo_ids:
+            continue
+        path = STORAGE / photo.stored_name
+        if path.is_file():
+            width, height = _photo_dimensions(path, 10.5 * cm, 8.0 * cm)
+            paragraph = cell.add_paragraph()
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
 
 
@@ -1212,17 +1260,14 @@ def generate_docx(report, user_id):
     for row, key in ((1, "LAW ENFORCEMENT AGENCY"), (2, "JUDGE")):
         _set_cell_text(authorities.cell(row, 1), values[key])
 
-    media_cell = authorities.cell(5, 1)
-    _set_cell_text_with_links(media_cell, values["MEDIA"])
-    for photo in _media_impact_photos(report):
-        path = STORAGE / photo.stored_name
-        if not path.is_file():
-            continue
-        width, height = _photo_dimensions(path, 10.5 * cm, 8.0 * cm)
-        paragraph = media_cell.add_paragraph()
-        paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
-    _set_cell_text_with_links(authorities.cell(6, 1), values["POLITICS"])
+    _set_external_impact_cell(
+        authorities.cell(5, 1), values["MEDIA"],
+        _external_impact_photos(report, MEDIA_IMPACT_PHOTO_SCOPE),
+    )
+    _set_external_impact_cell(
+        authorities.cell(6, 1), values["POLITICS"],
+        _external_impact_photos(report, POLITICAL_IMPACT_PHOTO_SCOPE),
+    )
 
     internal = doc.tables[3]
     _make_table_inline(internal)

@@ -1,6 +1,9 @@
 """Pruebas del núcleo documental del módulo Seizure Report."""
 
 from datetime import date
+import asyncio
+import base64
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +11,7 @@ from docx import Document
 from docx.oxml.ns import qn
 from PIL import Image
 from pypdf import PdfReader
+from starlette.datastructures import Headers, UploadFile
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -18,6 +22,7 @@ from models.seizure_report import SeizureFile, SeizureReport
 from models.user import User
 from schemas.seizure_report import ProductIn, SeizureReportIn, TargetIn
 from services import seizure_report_service as service
+from routers import seizure_reports as seizure_router
 from services.procedure_reference_service import assign_reference
 
 
@@ -54,16 +59,25 @@ def test_external_impact_txt_maps_media_and_government_separately():
 def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "STORAGE", tmp_path)
     Image.new("RGB", (640, 480), (20, 80, 130)).save(tmp_path / "news.jpg")
+    Image.new("RGB", (640, 480), (30, 110, 80)).save(tmp_path / "politics.jpg")
     report = fake_report()
     report.media_impact = "https://fenix951.com.ar/noticia.php?id=357247\nelindependiente.com.ar/pagina.php?id=386218"
     report.political_impact = "https://www.argentina.gob.ar/noticias/operativo"
-    report.files = [SimpleNamespace(
-        kind="photo", include_in_report=True, stored_name="news.jpg", original_name="news.jpg",
-        brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE, caption=None, establishment=None,
-    )]
+    report.files = [
+        SimpleNamespace(
+            kind="photo", include_in_report=True, stored_name="news.jpg", original_name="news.jpg",
+            brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE, caption="https://fenix951.com.ar/noticia.php?id=357247", establishment="Título de la noticia",
+        ),
+        SimpleNamespace(
+            kind="photo", include_in_report=True, stored_name="politics.jpg", original_name="politics.jpg",
+            brand_name=service.POLITICAL_IMPACT_PHOTO_SCOPE, caption="https://www.argentina.gob.ar/noticias/operativo", establishment="Título oficial",
+        ),
+    ]
     word = service.generate_docx(report, 1)
     opened = Document(str(word))
-    assert opened.tables[2].cell(5, 1).text.startswith("https://fenix951.com.ar/noticia.php?id=357247")
+    assert opened.tables[2].cell(5, 1).text.strip().startswith("https://fenix951.com.ar/noticia.php?id=357247")
+    assert opened.tables[2].cell(5, 1)._tc.xml.index("w:hyperlink") < opened.tables[2].cell(5, 1)._tc.xml.index("w:drawing")
+    assert opened.tables[2].cell(6, 1)._tc.xml.index("w:hyperlink") < opened.tables[2].cell(6, 1)._tc.xml.index("w:drawing")
     hyperlink_targets = {
         relationship.target_ref for relationship in opened.part.rels.values()
         if relationship.reltype.endswith("/hyperlink")
@@ -73,7 +87,7 @@ def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypa
     assert "https://www.argentina.gob.ar/noticias/operativo" in hyperlink_targets
     pictures = next(table for table in opened.tables if table.cell(0, 0).text == "PICTURES OF THE OPERATION")
     assert pictures.cell(1, 0).text == "N/A"
-    assert len(opened.inline_shapes) == 1
+    assert len(opened.inline_shapes) == 2
     pdf = service.generate_pdf(report, 1)
     pdf_targets = set()
     for page in PdfReader(str(pdf)).pages:
@@ -95,6 +109,44 @@ def test_singular_feminine_imputada_is_included_in_infringers(monkeypatch):
     monkeypatch.setattr(service, "PdfReader", lambda _source: SimpleNamespace(pages=[Page()]))
     extracted = service.extract_police_pdf(object())
     assert "María Ejemplo" in extracted["infringers"]
+
+
+def test_external_impact_txt_generates_automatic_media_captures(monkeypatch):
+    monkeypatch.setattr(seizure_router, "capture_article_previews", lambda urls: [
+        {"url": url, "title": f"Título {index}", "filename": f"capture_{index}.jpg", "content": f"jpeg-{index}".encode()}
+        for index, url in enumerate(urls, 1)
+    ])
+    upload = UploadFile(
+        BytesIO(b"Media:\nhttps://noticias.com/nota\nGovernment:\nhttps://argentina.gob.ar/noticias/operativo"),
+        filename="impacto.txt", headers=Headers({"content-type": "text/plain"}),
+    )
+    result = asyncio.run(seizure_router.extract_external_impact(upload, _user=SimpleNamespace()))
+    assert result["media_impact"] == "https://noticias.com/nota"
+    assert result["political_impact"] == "https://argentina.gob.ar/noticias/operativo"
+    assert [capture["section"] for capture in result["captures"]] == ["media", "politics"]
+    assert base64.b64decode(result["captures"][0]["base64"]) == b"jpeg-1"
+    assert base64.b64decode(result["captures"][1]["base64"]) == b"jpeg-2"
+
+
+def test_structured_police_sections_keep_people_units_court_and_address_separate(monkeypatch):
+    class Page:
+        def extract_text(self):
+            return "\n".join([
+                "DIRECCIÓN DE INVESTIGACIONES",
+                "DIVISIÓN DELITOS COMPLEJOS",
+                "DOMICILIO DEL OBJETIVO: Ruta Nacional 40 y Esandi, Bariloche, Río Negro",
+                "IMPUTADA: María Ejemplo, DNI 12.345.678, Domicilio: Calle Interna 123",
+                "ORGANISMOS INTERVINIENTES: Gendarmería Nacional Argentina",
+                "FISCALÍA INTERVINIENTE: Fiscalía Federal de Bariloche",
+                "BREVE RESEÑA: Resultado positivo.",
+            ])
+
+    monkeypatch.setattr(service, "PdfReader", lambda _source: SimpleNamespace(pages=[Page()]))
+    data = service.extract_police_pdf(object())
+    assert data["targets"] == ["Ruta Nacional 40 y Esandi, Bariloche, Río Negro"]
+    assert "María Ejemplo" in data["infringers"] and "Gendarmería" not in data["infringers"]
+    assert data["police_unit"] == "DIRECCIÓN DE INVESTIGACIONES / DIVISIÓN DELITOS COMPLEJOS"
+    assert data["court"] == "Fiscalía Federal de Bariloche"
 
 
 def test_official_reference_formats_and_emission_year(tmp_path):
@@ -145,7 +197,7 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     assert opened.tables[1].cell(5, 1).text == "N/A"
     assert all(
         run.font.size and run.font.size.pt == 11
-        for table in opened.tables for row in table.rows for cell in row.cells
+        for table in opened.tables if table.cell(0, 0).text != "COMPLIANCE DISCLAIMER" for row in table.rows for cell in row.cells
         for paragraph in cell.paragraphs for run in paragraph.runs if run.text
     )
     assert pdf.stat().st_size > 1000 and word.stat().st_size > 1000
@@ -440,7 +492,7 @@ def test_report_values_reextract_infringers_from_attached_police_pdf(monkeypatch
         "infringers": "IMPUTADO: MILENKA SANDOVAL; DETENIDO: LEONARDO RIZZELLI"
     })
     values = dict(service._report_values(report))
-    assert values["INFRINGERS"] == "IMPUTADO: MILENKA SANDOVAL; DETENIDO: LEONARDO RIZZELLI"
+    assert values["INFRINGERS"] == "IMPUTADO: MILENKA SANDOVAL\nDETENIDO: LEONARDO RIZZELLI"
 
 
 def test_report_date_uses_english_ordinal_format():
@@ -545,7 +597,7 @@ def test_extract_federal_police_complaint_structure():
     assert data["other_seized_items"] == ["1 Plancha de estampado"]
 
 
-def test_crud_totals_workflow_history_and_reference(tmp_path):
+def test_crud_totals_workflow_history_and_reference(monkeypatch, tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}")
     Base.metadata.create_all(engine)
     db = sessionmaker(bind=engine)()
@@ -579,6 +631,13 @@ def test_crud_totals_workflow_history_and_reference(tmp_path):
     service.transition(db, report, "APROBACION", "Aprobado", user)
     assert report.internal_reference == "001-26-PU"
     assert [row.to_status for row in report.history] == ["BORRADOR", "REVISION", "APROBACION"]
+    report.files[:] = []
+    monkeypatch.setattr(service, "STORAGE", tmp_path)
+    approved_word = Document(str(service.generate_docx(report, user.id)))
+    internal = next(table for table in approved_word.tables if table.cell(0, 0).text == "INTERNAL INFORMATION")
+    assert internal.cell(2, 1).text == "001-26-PU"
+    approved_pdf = PdfReader(str(service.generate_pdf(report, user.id)))
+    assert "001-26-PU" in "\n".join(page.extract_text() or "" for page in approved_pdf.pages)
 
 
 def test_split_report_creates_one_draft_per_product_and_copies_evidence(monkeypatch, tmp_path):

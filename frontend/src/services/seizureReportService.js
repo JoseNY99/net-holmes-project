@@ -32,7 +32,9 @@ const upload = async (id, kind, files) => {
 };
 export const uploadSeizurePhotos = (id, files) => upload(id, 'photos', files);
 export const uploadSeizureDocuments = (id, files) => upload(id, 'documents', files);
-export const downloadSeizureReport = (id, format) => api.get(`/api/seizure-reports/${id}/download/${format}`, { responseType: 'blob' });
+export const downloadSeizureReport = (id, format) => api.get(`/api/seizure-reports/${id}/download/${format}`, {
+  responseType: 'blob', params: { _ts: Date.now() }, headers: { 'Cache-Control': 'no-cache' },
+});
 export const generateSeizureReport = (id) => api.post(`/api/seizure-reports/${id}/generate`);
 export const getSeizureHistory = (id) => api.get(`/api/seizure-reports/${id}/history`);
 export const updateSeizureFile = (reportId, fileId, data) => api.patch(`/api/seizure-reports/${reportId}/files/${fileId}`, data);
