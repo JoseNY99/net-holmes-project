@@ -47,6 +47,21 @@ def test_brand_codes_from_corporate_catalogue():
     assert service.brand_code("Alo") == "AL"
 
 
+def test_article_image_is_rendered_below_the_title():
+    title_stream = BytesIO()
+    Image.new("RGB", (1000, 140), "white").save(title_stream, "JPEG")
+    article_stream = BytesIO()
+    Image.new("RGB", (900, 500), (20, 80, 130)).save(article_stream, "JPEG")
+
+    combined = article_capture_service._combine_title_and_article_image(
+        title_stream.getvalue(), article_stream.getvalue()
+    )
+
+    with Image.open(BytesIO(combined)) as image:
+        assert image.width == 1100
+        assert image.height > 140
+        assert image.width / image.height >= 2.0
+        assert image.getpixel((image.width // 2, image.height - 5))[2] > 100
 def test_external_impact_txt_maps_media_and_government_separately():
     parsed = service.parse_external_impact_text(
         "Media:\nhttps://noticias.example/operativo\nGovernment:\nMinisterio de Seguridad informó el procedimiento"
