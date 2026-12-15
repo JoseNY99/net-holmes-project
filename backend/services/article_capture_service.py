@@ -109,7 +109,15 @@ def _stack_article_preview(header_content: bytes, image_content: bytes) -> bytes
         article = source.convert("RGB")
     width = min(1100, max(header.width, article.width))
     header.thumbnail((width, 650), Image.Resampling.LANCZOS)
-    article.thumbnail((width, 700), Image.Resampling.LANCZOS)
+    # La foto llena el ancho de la evidencia. Si es vertical, se recorta al
+    # centro para evitar que Word reduzca todo el bloque hasta hacerlo ilegible.
+    scale = width / article.width
+    article = article.resize(
+        (width, max(1, round(article.height * scale))), Image.Resampling.LANCZOS
+    )
+    if article.height > 700:
+        top = (article.height - 700) // 2
+        article = article.crop((0, top, width, top + 700))
     canvas = Image.new("RGB", (width, header.height + article.height), "white")
     canvas.paste(header, ((width - header.width) // 2, 0))
     canvas.paste(article, ((width - article.width) // 2, header.height))

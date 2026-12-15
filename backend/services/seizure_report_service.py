@@ -1041,13 +1041,18 @@ def _set_external_impact_cell(cell, text, photos, titles=None):
             used_photo_ids.add(id(photo))
             path = STORAGE / photo.stored_name
             if path.is_file():
-                width, height = _photo_dimensions(path, 10.5 * cm, 8.0 * cm)
+                with Image.open(path) as source:
+                    image_width, image_height = source.size
+                width = 10.5
+                height = min(13.5, width * image_height / image_width)
+                if height == 13.5:
+                    width = height * image_width / image_height
                 paragraph = cell.add_paragraph()
                 paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
                 paragraph.paragraph_format.space_before = Pt(0)
                 paragraph.paragraph_format.space_after = Pt(10)
                 paragraph.paragraph_format.keep_together = True
-                paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
+                paragraph.add_run().add_picture(str(path), width=Cm(width), height=Cm(height))
         else:
             title = titles.get(target_url) or titles.get(visible) or _title_from_external_url(target_url)
             image, image_width, image_height = _external_title_card(title)
@@ -1066,13 +1071,18 @@ def _set_external_impact_cell(cell, text, photos, titles=None):
             continue
         path = STORAGE / photo.stored_name
         if path.is_file():
-            width, height = _photo_dimensions(path, 10.5 * cm, 8.0 * cm)
+            with Image.open(path) as source:
+                image_width, image_height = source.size
+            width = 10.5
+            height = min(13.5, width * image_height / image_width)
+            if height == 13.5:
+                width = height * image_width / image_height
             paragraph = cell.add_paragraph()
             paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
             paragraph.paragraph_format.space_before = Pt(4)
             paragraph.paragraph_format.space_after = Pt(10)
             paragraph.paragraph_format.keep_together = True
-            paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
+            paragraph.add_run().add_picture(str(path), width=Cm(width), height=Cm(height))
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
 
 

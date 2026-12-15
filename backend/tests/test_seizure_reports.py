@@ -56,6 +56,21 @@ def test_article_preview_clip_includes_title_summary_and_image():
     assert clip == {"x": 162, "y": 182, "width": 796, "height": 330}
 
 
+def test_article_preview_expands_portrait_photo_to_full_width():
+    header_stream = BytesIO()
+    Image.new("RGB", (1100, 400), "white").save(header_stream, "JPEG")
+    photo_stream = BytesIO()
+    Image.new("RGB", (608, 1080), (20, 80, 130)).save(photo_stream, "JPEG")
+
+    content = article_capture_service._stack_article_preview(
+        header_stream.getvalue(), photo_stream.getvalue()
+    )
+
+    with Image.open(BytesIO(content)) as preview:
+        assert preview.size == (1100, 1100)
+        assert preview.getpixel((10, 900))[2] > 100
+
+
 def test_external_impact_txt_maps_media_and_government_separately():
     parsed = service.parse_external_impact_text(
         "Media:\nhttps://noticias.example/operativo\nGovernment:\nMinisterio de Seguridad informó el procedimiento"
