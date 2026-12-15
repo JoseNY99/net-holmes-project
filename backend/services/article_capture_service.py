@@ -1,11 +1,38 @@
 """Capturas automáticas de encabezados periodísticos para Seizure Reports."""
 
+from html import escape
 import random
+import re
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
 from services.screenshot_service import STEALTH_JS, USER_AGENTS, _dismiss_obstructions
+
+
+AUTOMATED_ACCESS_BLOCK = re.compile(
+    r"\bbloqueo\s*:\s*acceso\s+automatizado\b|\bacceso\s+automatizado\s+(?:bloqueado|denegado)\b",
+    re.I,
+)
+
+
+def _is_automated_access_block(text: str) -> bool:
+    return bool(AUTOMATED_ACCESS_BLOCK.search(text or ""))
+
+
+def _clean_title_capture(page, title: str) -> bytes:
+    """Renderiza un título limpio cuando el sitio reemplaza la nota por un bloqueo."""
+    page.set_content(
+        """<!doctype html><html><head><meta charset="utf-8"><style>
+        html,body{margin:0;background:#fff;font-family:Arial,Helvetica,sans-serif;color:#202020}
+        #title-card{box-sizing:border-box;width:1100px;padding:34px 40px;border:1px solid #d6dce2;background:#fff}
+        h1{margin:0;font-size:44px;line-height:1.18;font-weight:700;overflow-wrap:anywhere}
+        </style></head><body><section id="title-card"><h1>"""
+        + escape(title)
+        + "</h1></section></body></html>",
+        wait_until="domcontentloaded",
+    )
+    return page.locator("#title-card").screenshot(type="jpeg", quality=94, animations="disabled")
 
 
 def capture_article_previews(urls: list[str]) -> list[dict]:
@@ -39,6 +66,11 @@ def capture_article_previews(urls: list[str]) -> list[dict]:
                     if heading.count() and heading.is_visible(timeout=1500):
                         title = " ".join(heading.inner_text(timeout=1500).split())
                         heading.scroll_into_view_if_needed(timeout=1500)
+                    body_text = page.locator("body").inner_text(timeout=2500)
+                    if _is_automated_access_block(body_text):
+                        title = title or " ".join(page.title().split()) or "Título de la publicación"
+                        image = _clean_title_capture(page, title)
+                    elif title:
                         image = heading.screenshot(type="jpeg", quality=92, animations="disabled")
                     if image is None:
                         image = page.screenshot(type="jpeg", quality=88, full_page=False)

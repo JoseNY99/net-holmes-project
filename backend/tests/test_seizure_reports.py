@@ -21,6 +21,7 @@ from models.brand import Brand
 from models.seizure_report import SeizureFile, SeizureReport
 from models.user import User
 from schemas.seizure_report import ProductIn, SeizureReportIn, TargetIn
+from services import article_capture_service
 from services import seizure_report_service as service
 from routers import seizure_reports as seizure_router
 from services.procedure_reference_service import assign_reference
@@ -54,6 +55,11 @@ def test_external_impact_txt_maps_media_and_government_separately():
         "media_impact": "https://noticias.example/operativo",
         "political_impact": "Ministerio de Seguridad informó el procedimiento",
     }
+
+
+def test_automatic_access_block_is_detected_without_hiding_normal_articles():
+    assert article_capture_service._is_automated_access_block("Bloqueo: acceso automatizado.")
+    assert not article_capture_service._is_automated_access_block("Acceso público a la noticia")
 
 
 def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypatch, tmp_path):
@@ -238,8 +244,13 @@ def test_word_appends_every_page_of_police_pdf(monkeypatch, tmp_path):
     opened = Document(str(word))
 
     assert len(opened.inline_shapes) == 3
+    assert all(shape.width.cm <= 14.36 for shape in opened.inline_shapes)
     police_table = next(table for table in opened.tables if table.cell(0, 0).text == "POLICE REPORT: CONFIDENTIAL")
     assert len(police_table.rows) == 4
+    for row in police_table.rows[1:]:
+        assert row._tr.trPr.find(qn("w:cantSplit")) is not None
+        borders = row.cells[0]._tc.tcPr.find(qn("w:tcBorders"))
+        assert borders is not None and borders.find(qn("w:bottom")).get(qn("w:color")) == "C9D3DC"
 
 
 def test_extract_police_report_fields():

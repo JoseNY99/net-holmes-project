@@ -950,6 +950,9 @@ def _set_external_impact_cell(cell, text, photos):
     for link_index, (visible, target_url) in enumerate(links):
         link_paragraph = cell.paragraphs[0] if link_index == 0 else cell.add_paragraph()
         _add_docx_hyperlink(link_paragraph, visible, target_url)
+        link_paragraph.paragraph_format.space_before = Pt(0 if link_index == 0 else 8)
+        link_paragraph.paragraph_format.space_after = Pt(4)
+        link_paragraph.paragraph_format.keep_with_next = True
         photo = next((
             item for item in photos
             if id(item) not in used_photo_ids
@@ -964,6 +967,9 @@ def _set_external_impact_cell(cell, text, photos):
                 width, height = _photo_dimensions(path, 10.5 * cm, 8.0 * cm)
                 paragraph = cell.add_paragraph()
                 paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                paragraph.paragraph_format.space_before = Pt(0)
+                paragraph.paragraph_format.space_after = Pt(10)
+                paragraph.paragraph_format.keep_together = True
                 paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
     if not links:
         _set_cell_text(cell, text)
@@ -975,6 +981,9 @@ def _set_external_impact_cell(cell, text, photos):
             width, height = _photo_dimensions(path, 10.5 * cm, 8.0 * cm)
             paragraph = cell.add_paragraph()
             paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            paragraph.paragraph_format.space_before = Pt(4)
+            paragraph.paragraph_format.space_after = Pt(10)
+            paragraph.paragraph_format.keep_together = True
             paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
 
@@ -1040,6 +1049,35 @@ def _repeat_table_header(row):
     header = OxmlElement("w:tblHeader")
     header.set(qn("w:val"), "true")
     properties.append(header)
+
+
+def _style_document_page_cell(cell):
+    """Da a cada página anexada un marco uniforme sin alterar el acta."""
+    properties = cell._tc.get_or_add_tcPr()
+    margins = properties.first_child_found_in("w:tcMar")
+    if margins is None:
+        margins = OxmlElement("w:tcMar")
+        properties.append(margins)
+    for side, value in (("top", 90), ("left", 90), ("bottom", 90), ("right", 90)):
+        node = margins.find(qn(f"w:{side}"))
+        if node is None:
+            node = OxmlElement(f"w:{side}")
+            margins.append(node)
+        node.set(qn("w:w"), str(value))
+        node.set(qn("w:type"), "dxa")
+    borders = properties.first_child_found_in("w:tcBorders")
+    if borders is None:
+        borders = OxmlElement("w:tcBorders")
+        properties.append(borders)
+    for side in ("top", "left", "bottom", "right"):
+        border = borders.find(qn(f"w:{side}"))
+        if border is None:
+            border = OxmlElement(f"w:{side}")
+            borders.append(border)
+        border.set(qn("w:val"), "single")
+        border.set(qn("w:sz"), "6")
+        border.set(qn("w:color"), "C9D3DC")
+    cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
 
 
 def _make_table_inline(table):
@@ -1294,6 +1332,7 @@ def generate_docx(report, user_id):
             caption.paragraph_format.page_break_after = True
 
     police_table = next(table for table in doc.tables if table.cell(0, 0).text.strip() == "POLICE REPORT: CONFIDENTIAL")
+    police_table.autofit = False
     police_table.cell(0, 0).paragraphs[0].paragraph_format.page_break_before = True
     summary_cell = police_table.cell(1, 0)
     # La plantilla corporativa mantiene esta celda vacía. El acta policial se
@@ -1322,19 +1361,25 @@ def generate_docx(report, user_id):
                 continue
             with fitz.open(source_path) as police_pdf:
                 for page in police_pdf:
-                    target_cell = summary_cell if page_index == 0 else police_table.add_row().cells[0]
-                    if page_index > 0:
-                        _prevent_row_split(police_table.rows[-1])
+                    target_row = police_table.rows[1] if page_index == 0 else police_table.add_row()
+                    target_cell = target_row.cells[0]
+                    _prevent_row_split(target_row)
                     target_cell.text = ""
+                    _style_document_page_cell(target_cell)
                     paragraph = target_cell.paragraphs[0]
                     paragraph.paragraph_format.page_break_before = page_index > 0
+                    paragraph.paragraph_format.space_before = Pt(0)
+                    paragraph.paragraph_format.space_after = Pt(0)
+                    paragraph.paragraph_format.keep_together = True
                     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
-                    image = BytesIO(pixmap.tobytes("jpeg", jpg_quality=82))
-                    page_width = 16.5
+                    pixmap = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+                    image = BytesIO(pixmap.tobytes("jpeg", jpg_quality=92))
+                    # La celda útil de la plantilla mide 14,98 cm. Se deja
+                    # margen para que el acta nunca sobresalga del cuadro.
+                    page_width = 14.35
                     page_height = page_width * page.rect.height / page.rect.width
-                    if page_height > 23.0:
-                        page_height = 23.0
+                    if page_height > 21.7:
+                        page_height = 21.7
                         page_width = page_height * page.rect.width / page.rect.height
                     paragraph.add_run().add_picture(image, width=Cm(page_width), height=Cm(page_height))
                     page_index += 1
