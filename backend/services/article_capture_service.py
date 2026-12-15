@@ -20,6 +20,16 @@ def _is_automated_access_block(text: str) -> bool:
     return bool(AUTOMATED_ACCESS_BLOCK.search(text or ""))
 
 
+def _is_usable_heading(title: str, box: dict | None) -> bool:
+    """Descarta encabezados invisibles o contenedores altos que producen capturas vacías."""
+    return bool(
+        len((title or "").strip()) >= 8
+        and box
+        and box.get("width", 0) >= 200
+        and 24 <= box.get("height", 0) <= 260
+    )
+
+
 def _clean_title_capture(page, title: str) -> bytes:
     """Renderiza un título limpio cuando el sitio reemplaza la nota por un bloqueo."""
     page.set_content(
@@ -66,14 +76,14 @@ def capture_article_previews(urls: list[str]) -> list[dict]:
                     if heading.count() and heading.is_visible(timeout=1500):
                         title = " ".join(heading.inner_text(timeout=1500).split())
                         heading.scroll_into_view_if_needed(timeout=1500)
+                    heading_box = heading.bounding_box() if title else None
                     body_text = page.locator("body").inner_text(timeout=2500)
-                    if _is_automated_access_block(body_text):
-                        title = title or " ".join(page.title().split()) or "Título de la publicación"
+                    fallback_title = title or " ".join(page.title().split()) or parsed.hostname
+                    if _is_automated_access_block(body_text) or not _is_usable_heading(title, heading_box):
+                        title = fallback_title
                         image = _clean_title_capture(page, title)
-                    elif title:
+                    else:
                         image = heading.screenshot(type="jpeg", quality=92, animations="disabled")
-                    if image is None:
-                        image = page.screenshot(type="jpeg", quality=88, full_page=False)
                     results.append({
                         "url": url, "title": title or page.title(), "content": image,
                         "filename": f"media_capture_{index + 1}.jpg",

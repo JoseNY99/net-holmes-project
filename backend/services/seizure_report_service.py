@@ -851,10 +851,20 @@ def _ordered_report_photos(report):
 
 
 def _external_impact_photos(report, scope):
-    return [
+    rows = [
         item for item in report.files
         if item.kind == "photo" and item.include_in_report and getattr(item, "brand_name", None) == scope
     ]
+    # Si el TXT se vuelve a cargar, conserva para cada URL la captura más
+    # reciente y evita que el documento reutilice una imagen anterior vacía.
+    selected, seen = [], set()
+    for item in reversed(rows):
+        key = str(getattr(item, "caption", "") or getattr(item, "stored_name", "")).strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append(item)
+    return list(reversed(selected))
 
 
 def _report_sections(report):

@@ -60,6 +60,15 @@ def test_external_impact_txt_maps_media_and_government_separately():
 def test_automatic_access_block_is_detected_without_hiding_normal_articles():
     assert article_capture_service._is_automated_access_block("Bloqueo: acceso automatizado.")
     assert not article_capture_service._is_automated_access_block("Acceso público a la noticia")
+    assert article_capture_service._is_usable_heading("Título completo de la noticia", {"width": 700, "height": 90})
+    assert not article_capture_service._is_usable_heading("Título completo de la noticia", {"width": 700, "height": 600})
+
+
+def test_external_impact_uses_latest_capture_for_reloaded_url():
+    old = SimpleNamespace(kind="photo", include_in_report=True, brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE, caption="https://example.com/nota", stored_name="old.jpg")
+    new = SimpleNamespace(kind="photo", include_in_report=True, brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE, caption="https://example.com/nota", stored_name="new.jpg")
+    report = SimpleNamespace(files=[old, new])
+    assert service._external_impact_photos(report, service.MEDIA_IMPACT_PHOTO_SCOPE) == [new]
 
 
 def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypatch, tmp_path):
