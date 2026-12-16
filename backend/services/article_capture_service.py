@@ -1,12 +1,10 @@
 """Capturas automáticas de encabezados periodísticos para Seizure Reports."""
 
 from html import escape
-from io import BytesIO
 import random
 import re
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
-from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from services.screenshot_service import STEALTH_JS, USER_AGENTS, _dismiss_obstructions
@@ -87,56 +85,33 @@ def _find_article_heading(page):
     return max(matches, key=lambda match: match[0])[1:] if matches else (None, "", None)
 
 
-def _article_header_clip(heading_box: dict, image_box: dict, page_width: float) -> dict:
-    """Recorta título, resumen y fecha hasta el comienzo de la foto principal."""
-    left = max(0, min(heading_box["x"], image_box["x"]) - 18)
-    right = min(page_width, max(
-        heading_box["x"] + heading_box["width"],
-        image_box["x"] + image_box["width"],
-    ) + 18)
-    if right - left > 1100:
-        right = left + 1100
-    top = max(0, heading_box["y"] - 18)
-    bottom = min(image_box["y"] - 8, top + 650)
-    return {"x": left, "y": top, "width": right - left, "height": bottom - top}
-
-
-def _stack_article_preview(header_content: bytes, image_content: bytes) -> bytes:
-    """Une la cabecera real con la foto principal en un recorte compacto."""
-    with Image.open(BytesIO(header_content)) as source:
-        header = source.convert("RGB")
-    with Image.open(BytesIO(image_content)) as source:
-        article = source.convert("RGB")
-    width = min(1100, max(header.width, article.width))
-    header.thumbnail((width, 650), Image.Resampling.LANCZOS)
-    # La foto llena el ancho de la evidencia. Si es vertical, se recorta al
-    # centro para evitar que Word reduzca todo el bloque hasta hacerlo ilegible.
-    scale = width / article.width
-    article = article.resize(
-        (width, max(1, round(article.height * scale))), Image.Resampling.LANCZOS
-    )
-    if article.height > 700:
-        top = (article.height - 700) // 2
-        article = article.crop((0, top, width, top + 700))
-    canvas = Image.new("RGB", (width, header.height + article.height), "white")
-    canvas.paste(header, ((width - header.width) // 2, 0))
-    canvas.paste(article, ((width - article.width) // 2, header.height))
-    output = BytesIO()
-    canvas.save(output, format="JPEG", quality=90)
-    return output.getvalue()
-
-
 def _article_preview_capture(page, heading, heading_box: dict) -> bytes:
-    """Captura la cabecera real de la nota; si no hay foto, conserva solo el título."""
+    """Captura la página real; si no hay foto, conserva el encabezado visible."""
     article_image = _article_image(page, heading_box["y"] + heading_box["height"])
     if not article_image:
         return heading.screenshot(type="jpeg", quality=92, animations="disabled")
-    image, image_box = article_image
-    page_width = page.evaluate("() => document.documentElement.scrollWidth")
-    clip = _article_header_clip(heading_box, image_box, page_width)
-    header_content = page.screenshot(type="jpeg", quality=90, animations="disabled", clip=clip)
-    image_content = image.screenshot(type="jpeg", quality=90, animations="disabled")
-    return _stack_article_preview(header_content, image_content)
+    heading.scroll_into_view_if_needed(timeout=3000)
+    page.wait_for_timeout(150)
+    return page.screenshot(type="jpeg", quality=90, animations="disabled", full_page=False)
+
+
+def _fallback_article_title(page, parsed, detected_title="") -> str:
+    """Obtiene un título legible sin mostrar URLs ni dominios como evidencia."""
+    candidates = [detected_title]
+    for selector in ('meta[property="og:title"]', 'meta[name="twitter:title"]'):
+        try:
+            candidates.append(page.locator(selector).first.get_attribute("content") or "")
+        except Exception:
+            pass
+    candidates.append(page.title())
+    hostname = (parsed.hostname or "").removeprefix("www.").lower()
+    for candidate in candidates:
+        cleaned = " ".join(str(candidate or "").split()).strip(" -|·")
+        if len(cleaned) >= 8 and cleaned.lower() not in {hostname, f"www.{hostname}"}:
+            return cleaned
+    slug = unquote(parsed.path.rstrip("/").rsplit("/", 1)[-1])
+    cleaned = re.sub(r"[-_]+", " ", slug).strip()
+    return cleaned[:1].upper() + cleaned[1:] if cleaned else "Título de la publicación"
 
 
 def capture_article_previews(urls: list[str]) -> list[dict]:
@@ -151,7 +126,7 @@ def capture_article_previews(urls: list[str]) -> list[dict]:
             context = browser.new_context(
                 user_agent=random.choice(USER_AGENTS), locale="es-AR",
                 timezone_id="America/Argentina/Buenos_Aires",
-                viewport={"width": 1440, "height": 900},
+                viewport={"width": 1440, "height": 2200},
             )
             context.add_init_script(STEALTH_JS)
             for index, url in enumerate(urls[:10]):
@@ -169,7 +144,7 @@ def capture_article_previews(urls: list[str]) -> list[dict]:
                     if heading:
                         heading.scroll_into_view_if_needed(timeout=1500)
                     body_text = page.locator("body").inner_text(timeout=2500)
-                    fallback_title = title or " ".join(page.title().split()) or parsed.hostname
+                    fallback_title = _fallback_article_title(page, parsed, title)
                     blocked = _is_automated_access_block(body_text)
                     if blocked or not _is_usable_heading(title, heading_box):
                         title = fallback_title

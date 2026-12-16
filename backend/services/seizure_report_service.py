@@ -1018,18 +1018,41 @@ def _set_cell_text_with_links(cell, text):
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
 
 
+def _external_picture_parts(source):
+    """Divide una captura alta en tramos legibles sin alterar su contenido."""
+    with Image.open(source) as opened:
+        image = opened.convert("RGB")
+    max_slice_height = max(1, round(image.width * 13.0 / 10.5))
+    parts = []
+    for top in range(0, image.height, max_slice_height):
+        part = image.crop((0, top, image.width, min(image.height, top + max_slice_height)))
+        stream = BytesIO()
+        part.save(stream, format="JPEG", quality=92)
+        stream.seek(0)
+        display_width = 10.5
+        display_height = display_width * part.height / part.width
+        parts.append((stream, display_width, display_height))
+    return parts
+
+
+def _append_external_picture(cell, source, space_before=0):
+    parts = _external_picture_parts(source)
+    for index, (image, width, height) in enumerate(parts):
+        paragraph = cell.paragraphs[0] if not cell.paragraphs[0].text and len(cell.paragraphs) == 1 else cell.add_paragraph()
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        paragraph.paragraph_format.space_before = Pt(space_before if index == 0 else 2)
+        paragraph.paragraph_format.space_after = Pt(4 if index < len(parts) - 1 else 10)
+        paragraph.paragraph_format.keep_together = True
+        paragraph.add_run().add_picture(image, width=Cm(width), height=Cm(height))
+
+
 def _set_external_impact_cell(cell, text, photos, titles=None):
-    """Inserta cada captura automática junto con el enlace que la originó."""
+    """Muestra capturas reales sin imprimir las URLs de origen."""
     cell.text = ""
     links = list(_external_links(text))
     titles = titles or {}
     used_photo_ids = set()
     for link_index, (visible, target_url) in enumerate(links):
-        link_paragraph = cell.paragraphs[0] if link_index == 0 else cell.add_paragraph()
-        _add_docx_hyperlink(link_paragraph, visible, target_url)
-        link_paragraph.paragraph_format.space_before = Pt(0 if link_index == 0 else 8)
-        link_paragraph.paragraph_format.space_after = Pt(4)
-        link_paragraph.paragraph_format.keep_with_next = True
         photo = next((
             item for item in photos
             if id(item) not in used_photo_ids
@@ -1041,29 +1064,11 @@ def _set_external_impact_cell(cell, text, photos, titles=None):
             used_photo_ids.add(id(photo))
             path = STORAGE / photo.stored_name
             if path.is_file():
-                with Image.open(path) as source:
-                    image_width, image_height = source.size
-                width = 10.5
-                height = min(13.5, width * image_height / image_width)
-                if height == 13.5:
-                    width = height * image_width / image_height
-                paragraph = cell.add_paragraph()
-                paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
-                paragraph.paragraph_format.space_before = Pt(0)
-                paragraph.paragraph_format.space_after = Pt(10)
-                paragraph.paragraph_format.keep_together = True
-                paragraph.add_run().add_picture(str(path), width=Cm(width), height=Cm(height))
+                _append_external_picture(cell, path, 0 if link_index == 0 else 8)
         else:
             title = titles.get(target_url) or titles.get(visible) or _title_from_external_url(target_url)
-            image, image_width, image_height = _external_title_card(title)
-            display_width = 10.5
-            display_height = display_width * image_height / image_width
-            paragraph = cell.add_paragraph()
-            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
-            paragraph.paragraph_format.space_before = Pt(0)
-            paragraph.paragraph_format.space_after = Pt(10)
-            paragraph.paragraph_format.keep_together = True
-            paragraph.add_run().add_picture(image, width=Cm(display_width), height=Cm(display_height))
+            image, _image_width, _image_height = _external_title_card(title)
+            _append_external_picture(cell, image, 0 if link_index == 0 else 8)
     if not links:
         _set_cell_text(cell, text)
     for photo in photos:
@@ -1071,18 +1076,7 @@ def _set_external_impact_cell(cell, text, photos, titles=None):
             continue
         path = STORAGE / photo.stored_name
         if path.is_file():
-            with Image.open(path) as source:
-                image_width, image_height = source.size
-            width = 10.5
-            height = min(13.5, width * image_height / image_width)
-            if height == 13.5:
-                width = height * image_width / image_height
-            paragraph = cell.add_paragraph()
-            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
-            paragraph.paragraph_format.space_before = Pt(4)
-            paragraph.paragraph_format.space_after = Pt(10)
-            paragraph.paragraph_format.keep_together = True
-            paragraph.add_run().add_picture(str(path), width=Cm(width), height=Cm(height))
+            _append_external_picture(cell, path, 4)
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
 
 

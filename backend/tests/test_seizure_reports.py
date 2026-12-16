@@ -47,30 +47,6 @@ def test_brand_codes_from_corporate_catalogue():
     assert service.brand_code("Alo") == "AL"
 
 
-def test_article_preview_clip_includes_title_summary_and_image():
-    clip = article_capture_service._article_header_clip(
-        {"x": 180, "y": 200, "width": 760, "height": 120},
-        {"x": 180, "y": 520, "width": 760, "height": 420},
-        1440,
-    )
-    assert clip == {"x": 162, "y": 182, "width": 796, "height": 330}
-
-
-def test_article_preview_expands_portrait_photo_to_full_width():
-    header_stream = BytesIO()
-    Image.new("RGB", (1100, 400), "white").save(header_stream, "JPEG")
-    photo_stream = BytesIO()
-    Image.new("RGB", (608, 1080), (20, 80, 130)).save(photo_stream, "JPEG")
-
-    content = article_capture_service._stack_article_preview(
-        header_stream.getvalue(), photo_stream.getvalue()
-    )
-
-    with Image.open(BytesIO(content)) as preview:
-        assert preview.size == (1100, 1100)
-        assert preview.getpixel((10, 900))[2] > 100
-
-
 def test_external_impact_txt_maps_media_and_government_separately():
     parsed = service.parse_external_impact_text(
         "Media:\nhttps://noticias.example/operativo\nGovernment:\nMinisterio de Seguridad informó el procedimiento"
@@ -130,16 +106,15 @@ def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypa
     ]
     word = service.generate_docx(report, 1)
     opened = Document(str(word))
-    assert opened.tables[2].cell(5, 1).text.strip().startswith("https://fenix951.com.ar/noticia.php?id=357247")
-    assert opened.tables[2].cell(5, 1)._tc.xml.index("w:hyperlink") < opened.tables[2].cell(5, 1)._tc.xml.index("w:drawing")
-    assert opened.tables[2].cell(6, 1)._tc.xml.index("w:hyperlink") < opened.tables[2].cell(6, 1)._tc.xml.index("w:drawing")
+    assert "https://" not in opened.tables[2].cell(5, 1).text
+    assert "https://" not in opened.tables[2].cell(6, 1).text
     hyperlink_targets = {
         relationship.target_ref for relationship in opened.part.rels.values()
         if relationship.reltype.endswith("/hyperlink")
     }
-    assert "https://fenix951.com.ar/noticia.php?id=357247" in hyperlink_targets
-    assert "https://elindependiente.com.ar/pagina.php?id=386218" in hyperlink_targets
-    assert "https://www.argentina.gob.ar/noticias/operativo" in hyperlink_targets
+    assert "https://fenix951.com.ar/noticia.php?id=357247" not in hyperlink_targets
+    assert "https://elindependiente.com.ar/pagina.php?id=386218" not in hyperlink_targets
+    assert "https://www.argentina.gob.ar/noticias/operativo" not in hyperlink_targets
     pictures = next(table for table in opened.tables if table.cell(0, 0).text == "PICTURES OF THE OPERATION")
     assert pictures.cell(1, 0).text == "N/A"
     # Una captura MEDIA, una tarjeta para el enlace sin captura y una captura POLITICS.
@@ -152,9 +127,9 @@ def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypa
             action = annotation.get("/A") or {}
             if action.get("/URI"):
                 pdf_targets.add(action["/URI"])
-    assert "https://fenix951.com.ar/noticia.php?id=357247" in pdf_targets
-    assert "https://elindependiente.com.ar/pagina.php?id=386218" in pdf_targets
-    assert "https://www.argentina.gob.ar/noticias/operativo" in pdf_targets
+    assert "https://fenix951.com.ar/noticia.php?id=357247" not in pdf_targets
+    assert "https://elindependiente.com.ar/pagina.php?id=386218" not in pdf_targets
+    assert "https://www.argentina.gob.ar/noticias/operativo" not in pdf_targets
 
 
 def test_singular_feminine_imputada_is_included_in_infringers(monkeypatch):
