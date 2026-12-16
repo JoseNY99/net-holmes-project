@@ -1,10 +1,12 @@
 """Capturas automáticas de encabezados periodísticos para Seizure Reports."""
 
 from html import escape
+from io import BytesIO
 import random
 import re
 from urllib.parse import unquote, urlparse
 
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from services.screenshot_service import STEALTH_JS, USER_AGENTS, _dismiss_obstructions
@@ -18,6 +20,11 @@ AUTOMATED_ACCESS_BLOCK = re.compile(
 
 def _is_automated_access_block(text: str) -> bool:
     return bool(AUTOMATED_ACCESS_BLOCK.search(text or ""))
+
+
+def _is_facebook_host(hostname: str | None) -> bool:
+    host = str(hostname or "").lower().split(":", 1)[0]
+    return host == "facebook.com" or host.endswith(".facebook.com")
 
 
 def _is_usable_heading(title: str, box: dict | None) -> bool:
@@ -95,6 +102,50 @@ def _article_preview_capture(page, heading, heading_box: dict) -> bytes:
     return page.screenshot(type="jpeg", quality=90, animations="disabled", full_page=False)
 
 
+def _facebook_preview_capture(page) -> bytes | None:
+    """Captura solo la publicación pública, sin el diálogo ni la barra de acceso."""
+    _dismiss_obstructions(page)
+    page.wait_for_timeout(500)
+
+    # En reels, el cuadro de video ya contiene la fotografía y el título de la
+    # noticia. Capturarlo directamente evita incluir la cabecera de login.
+    media_candidates = page.locator('[role="main"] video, [role="main"] img')
+    for index in range(min(media_candidates.count(), 20)):
+        candidate = media_candidates.nth(index)
+        try:
+            if not candidate.is_visible(timeout=300):
+                continue
+            box = candidate.bounding_box()
+            if not box or box.get("width", 0) < 320 or box.get("height", 0) < 180:
+                continue
+            candidate.scroll_into_view_if_needed(timeout=2500)
+            page.wait_for_timeout(300)
+            content = candidate.screenshot(type="jpeg", quality=92, animations="disabled")
+            with Image.open(BytesIO(content)) as source:
+                screenshot = source.convert("RGB")
+            # Facebook deja unos pocos píxeles de su barra fija por encima del
+            # reel aun al capturar el video. Se eliminan solo en esta evidencia.
+            trim = min(45, max(0, screenshot.height // 30))
+            screenshot = screenshot.crop((0, trim, screenshot.width, screenshot.height))
+            output = BytesIO()
+            screenshot.save(output, format="JPEG", quality=92)
+            return output.getvalue()
+        except Exception:
+            continue
+
+    # Publicaciones con texto e imagen suelen estar dentro de role=article.
+    articles = page.locator('[role="main"] [role="article"]')
+    for index in range(min(articles.count(), 10)):
+        article = articles.nth(index)
+        try:
+            box = article.bounding_box()
+            if article.is_visible(timeout=300) and box and box.get("width", 0) >= 320:
+                return article.screenshot(type="jpeg", quality=92, animations="disabled")
+        except Exception:
+            continue
+    return None
+
+
 def _fallback_article_title(page, parsed, detected_title="") -> str:
     """Obtiene un título legible sin mostrar URLs ni dominios como evidencia."""
     candidates = [detected_title]
@@ -139,6 +190,16 @@ def capture_article_previews(urls: list[str]) -> list[dict]:
                     page.goto(url, wait_until="domcontentloaded", timeout=20000)
                     page.wait_for_timeout(1200)
                     _dismiss_obstructions(page)
+                    if _is_facebook_host(parsed.hostname):
+                        title = _fallback_article_title(page, parsed)
+                        image = _facebook_preview_capture(page)
+                        if image is None:
+                            image = _clean_title_capture(page, title)
+                        results.append({
+                            "url": url, "title": title, "content": image,
+                            "filename": f"media_capture_{index + 1}.jpg",
+                        })
+                        continue
                     heading, title, heading_box = _find_article_heading(page)
                     image = None
                     if heading:

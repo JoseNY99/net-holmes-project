@@ -64,6 +64,13 @@ def test_automatic_access_block_is_detected_without_hiding_normal_articles():
     assert not article_capture_service._is_usable_heading("Título completo de la noticia", {"width": 700, "height": 600})
 
 
+def test_facebook_capture_branch_is_limited_to_facebook_hosts():
+    assert article_capture_service._is_facebook_host("www.facebook.com")
+    assert article_capture_service._is_facebook_host("m.facebook.com")
+    assert not article_capture_service._is_facebook_host("facebook.example.com")
+    assert not article_capture_service._is_facebook_host("noticias.com")
+
+
 def test_external_impact_uses_latest_capture_for_reloaded_url():
     old = SimpleNamespace(kind="photo", include_in_report=True, brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE, caption="https://example.com/nota", stored_name="old.jpg")
     new = SimpleNamespace(kind="photo", include_in_report=True, brand_name=service.MEDIA_IMPACT_PHOTO_SCOPE, caption="https://example.com/nota", stored_name="new.jpg")
