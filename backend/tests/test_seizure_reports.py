@@ -106,15 +106,16 @@ def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypa
     ]
     word = service.generate_docx(report, 1)
     opened = Document(str(word))
-    assert "https://" not in opened.tables[2].cell(5, 1).text
-    assert "https://" not in opened.tables[2].cell(6, 1).text
+    assert opened.tables[2].cell(5, 1).text.strip().startswith("https://fenix951.com.ar/noticia.php?id=357247")
+    assert opened.tables[2].cell(5, 1)._tc.xml.index("w:hyperlink") < opened.tables[2].cell(5, 1)._tc.xml.index("w:drawing")
+    assert opened.tables[2].cell(6, 1)._tc.xml.index("w:hyperlink") < opened.tables[2].cell(6, 1)._tc.xml.index("w:drawing")
     hyperlink_targets = {
         relationship.target_ref for relationship in opened.part.rels.values()
         if relationship.reltype.endswith("/hyperlink")
     }
-    assert "https://fenix951.com.ar/noticia.php?id=357247" not in hyperlink_targets
-    assert "https://elindependiente.com.ar/pagina.php?id=386218" not in hyperlink_targets
-    assert "https://www.argentina.gob.ar/noticias/operativo" not in hyperlink_targets
+    assert "https://fenix951.com.ar/noticia.php?id=357247" in hyperlink_targets
+    assert "https://elindependiente.com.ar/pagina.php?id=386218" in hyperlink_targets
+    assert "https://www.argentina.gob.ar/noticias/operativo" in hyperlink_targets
     pictures = next(table for table in opened.tables if table.cell(0, 0).text == "PICTURES OF THE OPERATION")
     assert pictures.cell(1, 0).text == "N/A"
     # Una captura MEDIA, una tarjeta para el enlace sin captura y una captura POLITICS.
@@ -127,9 +128,9 @@ def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypa
             action = annotation.get("/A") or {}
             if action.get("/URI"):
                 pdf_targets.add(action["/URI"])
-    assert "https://fenix951.com.ar/noticia.php?id=357247" not in pdf_targets
-    assert "https://elindependiente.com.ar/pagina.php?id=386218" not in pdf_targets
-    assert "https://www.argentina.gob.ar/noticias/operativo" not in pdf_targets
+    assert "https://fenix951.com.ar/noticia.php?id=357247" in pdf_targets
+    assert "https://elindependiente.com.ar/pagina.php?id=386218" in pdf_targets
+    assert "https://www.argentina.gob.ar/noticias/operativo" in pdf_targets
 
 
 def test_singular_feminine_imputada_is_included_in_infringers(monkeypatch):

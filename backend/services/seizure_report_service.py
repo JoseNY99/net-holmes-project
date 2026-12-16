@@ -1038,7 +1038,9 @@ def _external_picture_parts(source):
 def _append_external_picture(cell, source, space_before=0):
     parts = _external_picture_parts(source)
     for index, (image, width, height) in enumerate(parts):
-        paragraph = cell.paragraphs[0] if not cell.paragraphs[0].text and len(cell.paragraphs) == 1 else cell.add_paragraph()
+        first = cell.paragraphs[0]
+        first_has_content = bool(first.text or first._p.xpath(".//w:hyperlink | .//w:drawing"))
+        paragraph = first if len(cell.paragraphs) == 1 and not first_has_content else cell.add_paragraph()
         paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
         paragraph.paragraph_format.space_before = Pt(space_before if index == 0 else 2)
         paragraph.paragraph_format.space_after = Pt(4 if index < len(parts) - 1 else 10)
@@ -1047,12 +1049,17 @@ def _append_external_picture(cell, source, space_before=0):
 
 
 def _set_external_impact_cell(cell, text, photos, titles=None):
-    """Muestra capturas reales sin imprimir las URLs de origen."""
+    """Muestra cada enlace seguido de su captura real o título de respaldo."""
     cell.text = ""
     links = list(_external_links(text))
     titles = titles or {}
     used_photo_ids = set()
     for link_index, (visible, target_url) in enumerate(links):
+        link_paragraph = cell.paragraphs[0] if link_index == 0 else cell.add_paragraph()
+        _add_docx_hyperlink(link_paragraph, visible, target_url)
+        link_paragraph.paragraph_format.space_before = Pt(0 if link_index == 0 else 8)
+        link_paragraph.paragraph_format.space_after = Pt(4)
+        link_paragraph.paragraph_format.keep_with_next = True
         photo = next((
             item for item in photos
             if id(item) not in used_photo_ids
