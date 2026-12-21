@@ -113,9 +113,10 @@ def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypa
     ]
     word = service.generate_docx(report, 1)
     opened = Document(str(word))
-    assert opened.tables[2].cell(5, 1).text.strip().startswith("https://fenix951.com.ar/noticia.php?id=357247")
-    assert opened.tables[2].cell(5, 1)._tc.xml.index("w:hyperlink") < opened.tables[2].cell(5, 1)._tc.xml.index("w:drawing")
-    assert opened.tables[2].cell(6, 1)._tc.xml.index("w:hyperlink") < opened.tables[2].cell(6, 1)._tc.xml.index("w:drawing")
+    impact = next(table for table in opened.tables if table.cell(0, 0).text == "EXTERNAL IMPACT")
+    assert impact.cell(1, 1).text.strip().startswith("https://fenix951.com.ar/noticia.php?id=357247")
+    assert impact.cell(1, 1)._tc.xml.index("w:hyperlink") < impact.cell(1, 1)._tc.xml.index("w:drawing")
+    assert impact.cell(2, 1)._tc.xml.index("w:hyperlink") < impact.cell(2, 1)._tc.xml.index("w:drawing")
     hyperlink_targets = {
         relationship.target_ref for relationship in opened.part.rels.values()
         if relationship.reltype.endswith("/hyperlink")
@@ -124,7 +125,7 @@ def test_media_photo_is_embedded_in_media_cell_and_not_operation_photos(monkeypa
     assert "https://elindependiente.com.ar/pagina.php?id=386218" in hyperlink_targets
     assert "https://www.argentina.gob.ar/noticias/operativo" in hyperlink_targets
     pictures = next(table for table in opened.tables if table.cell(0, 0).text == "PICTURES OF THE OPERATION")
-    assert pictures.cell(1, 0).text == "N/A"
+    assert pictures.rows[1].cells[0].text == "N/A"
     # Una captura MEDIA, una tarjeta para el enlace sin captura y una captura POLITICS.
     assert len(opened.inline_shapes) == 3
     pdf = service.generate_pdf(report, 1)
@@ -222,6 +223,8 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     )
     assert opened.tables[1].cell(1, 1).text == "September 7th, 2026"
     assert opened.tables[1].cell(3, 1).text == "Castelli 264, CABA"
+    assert opened.tables[1].cell(6, 0).text == "ADDRESS"
+    assert opened.tables[1].cell(6, 1).text == "Castelli 264, CABA"
     headings = [table.cell(0, 0).text for table in opened.tables]
     assert "SEIZED PRODUCTS" not in headings
     assert "INTERNAL INFORMATION" in headings
@@ -231,8 +234,15 @@ def test_word_and_pdf_without_photos(monkeypatch, tmp_path):
     assert internal._tbl.tblPr.find(qn("w:tblpPr")) is None
     assert internal.cell(1, 1).text == "USD $450"
     assert internal.cell(2, 1).text == "001-26-NI"
-    police = next(table for table in opened.tables if table.cell(0, 0).text == "POLICE REPORT: CONFIDENTIAL")
-    assert police.cell(1, 0).text == ""
+    police = next(
+        table for table in opened.tables
+        if any(row.cells[0].text == "POLICE REPORT: CONFIDENTIAL" for row in table.rows)
+    )
+    police_header_index = next(
+        index for index, row in enumerate(police.rows)
+        if row.cells[0].text == "POLICE REPORT: CONFIDENTIAL"
+    )
+    assert police.cell(police_header_index + 1, 0).text == ""
     assert opened.tables[1].cell(5, 1).text == "N/A"
     assert all(
         run.font.size and run.font.size.pt == 11
@@ -278,9 +288,16 @@ def test_word_appends_every_page_of_police_pdf(monkeypatch, tmp_path):
 
     assert len(opened.inline_shapes) == 3
     assert all(shape.width.cm <= 14.36 for shape in opened.inline_shapes)
-    police_table = next(table for table in opened.tables if table.cell(0, 0).text == "POLICE REPORT: CONFIDENTIAL")
-    assert len(police_table.rows) == 4
-    for row in police_table.rows[1:]:
+    police_table = next(
+        table for table in opened.tables
+        if any(row.cells[0].text == "POLICE REPORT: CONFIDENTIAL" for row in table.rows)
+    )
+    police_header_index = next(
+        index for index, row in enumerate(police_table.rows)
+        if row.cells[0].text == "POLICE REPORT: CONFIDENTIAL"
+    )
+    assert len(police_table.rows) == police_header_index + 4
+    for row in police_table.rows[police_header_index + 1:]:
         assert row._tr.trPr.find(qn("w:cantSplit")) is not None
         borders = row.cells[0]._tc.tcPr.find(qn("w:tcBorders"))
         assert borders is not None and borders.find(qn("w:bottom")).get(qn("w:color")) == "C9D3DC"

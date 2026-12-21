@@ -810,6 +810,7 @@ def _report_values(report):
         ("ORIGIN OF THE CASE", _format_case_origin(report.case_origin)), ("SEARCH AND WARRANT TARGETS", targets),
         ("AMOUNT OF SEIZED GOODS", str(report.seized_goods_total)), ("SEIZED GOODS BY CLIENT / BRAND", breakdown_text),
         ("INFRINGERS", _report_infringers(report)),
+        ("ADDRESS", targets),
         ("LAW ENFORCEMENT AGENCY", " - ".join(filter(None, [report.police_agency, report.police_unit])) or "N/A"),
         ("JUDGE", " - ".join(filter(None, [report.court, report.judge])) or "N/A"), ("MEDIA", report.media_impact or "N/A"),
         ("POLITICS", report.political_impact or "N/A"), ("PROPOSED FEES", fee_text),
@@ -936,7 +937,7 @@ def _external_title_card(title):
 def _report_sections(report):
     values = dict(_report_values(report))
     return [
-        ("TARGET", [(key, values[key]) for key in ("DATE", "ORIGIN OF THE CASE", "SEARCH AND WARRANT TARGETS", "AMOUNT OF SEIZED GOODS", "SEIZED GOODS BY CLIENT / BRAND", "INFRINGERS")]),
+        ("TARGET", [(key, values[key]) for key in ("DATE", "ORIGIN OF THE CASE", "SEARCH AND WARRANT TARGETS", "AMOUNT OF SEIZED GOODS", "SEIZED GOODS BY CLIENT / BRAND", "INFRINGERS", "ADDRESS")]),
         ("AUTHORITIES", [(key, values[key]) for key in ("LAW ENFORCEMENT AGENCY", "JUDGE")]),
         ("EXTERNAL IMPACT", [(key, values[key]) for key in ("MEDIA", "POLITICS")]),
         ("INTERNAL INFORMATION", [(key, values[key]) for key in ("PROPOSED FEES", "INTERNAL REFERENCE")]),
@@ -1389,7 +1390,7 @@ def generate_docx(report, user_id):
             break
 
     target = doc.tables[1]
-    for row, key in enumerate(("DATE", "ORIGIN OF THE CASE", "SEARCH AND WARRANT TARGETS", "AMOUNT OF SEIZED GOODS", "INFRINGERS"), 1):
+    for row, key in enumerate(("DATE", "ORIGIN OF THE CASE", "SEARCH AND WARRANT TARGETS", "AMOUNT OF SEIZED GOODS", "INFRINGERS", "ADDRESS"), 1):
         _set_cell_text(target.cell(row, 1), values[key])
 
     authorities = doc.tables[2]
@@ -1397,24 +1398,32 @@ def generate_docx(report, user_id):
     for row, key in ((1, "LAW ENFORCEMENT AGENCY"), (2, "JUDGE")):
         _set_cell_text(authorities.cell(row, 1), values[key])
 
+    external_impact = next(
+        table for table in doc.tables
+        if table.cell(0, 0).text.strip() == "EXTERNAL IMPACT"
+    )
+    _make_table_inline(external_impact)
     _set_external_impact_cell(
-        authorities.cell(5, 1), values["MEDIA"],
+        external_impact.cell(1, 1), values["MEDIA"],
         _external_impact_photos(report, MEDIA_IMPACT_PHOTO_SCOPE),
         _external_impact_titles(report, MEDIA_IMPACT_PHOTO_SCOPE),
     )
     _set_external_impact_cell(
-        authorities.cell(6, 1), values["POLITICS"],
+        external_impact.cell(2, 1), values["POLITICS"],
         _external_impact_photos(report, POLITICAL_IMPACT_PHOTO_SCOPE),
         _external_impact_titles(report, POLITICAL_IMPACT_PHOTO_SCOPE),
     )
 
-    internal = doc.tables[3]
+    internal = next(
+        table for table in doc.tables
+        if table.cell(0, 0).text.strip() == "INTERNAL INFORMATION"
+    )
     _make_table_inline(internal)
     _set_cell_text(internal.cell(1, 1), values["PROPOSED FEES"])
     _set_cell_text(internal.cell(2, 1), values["INTERNAL REFERENCE"])
 
     photo_table = next(table for table in doc.tables if table.cell(0, 0).text.strip() == "PICTURES OF THE OPERATION")
-    photo_cell = photo_table.cell(1, 0)
+    photo_cell = photo_table.rows[1].cells[0]
     photo_cell.text = ""
     photos = _ordered_report_photos(report)
     if not photos:
@@ -1432,14 +1441,21 @@ def generate_docx(report, user_id):
         if index < len(photos) - 1:
             caption.paragraph_format.page_break_after = True
 
-    police_table = next(table for table in doc.tables if table.cell(0, 0).text.strip() == "POLICE REPORT: CONFIDENTIAL")
+    police_table = next(
+        table for table in doc.tables
+        if any(row.cells[0].text.strip() == "POLICE REPORT: CONFIDENTIAL" for row in table.rows)
+    )
+    police_header_index = next(
+        index for index, row in enumerate(police_table.rows)
+        if row.cells[0].text.strip() == "POLICE REPORT: CONFIDENTIAL"
+    )
     police_table.autofit = False
-    police_table.cell(0, 0).paragraphs[0].paragraph_format.page_break_before = True
-    summary_cell = police_table.cell(1, 0)
+    police_table.cell(police_header_index, 0).paragraphs[0].paragraph_format.page_break_before = True
+    summary_cell = police_table.cell(police_header_index + 1, 0)
     # La plantilla corporativa mantiene esta celda vacía. El acta policial se
     # incorpora completa, página por página, inmediatamente después.
     summary_cell.text = ""
-    _repeat_table_header(police_table.rows[0])
+    _repeat_table_header(police_table.rows[police_header_index])
 
     # Word no permite anexar un PDF de forma nativa conservando sus páginas.
     # Renderizamos cada página del acta como imagen para que el documento
@@ -1462,7 +1478,7 @@ def generate_docx(report, user_id):
                 continue
             with fitz.open(source_path) as police_pdf:
                 for page in police_pdf:
-                    target_row = police_table.rows[1] if page_index == 0 else police_table.add_row()
+                    target_row = police_table.rows[police_header_index + 1] if page_index == 0 else police_table.add_row()
                     target_cell = target_row.cells[0]
                     _prevent_row_split(target_row)
                     target_cell.text = ""
