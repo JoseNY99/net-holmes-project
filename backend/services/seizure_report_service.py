@@ -664,11 +664,17 @@ def identify_police_agency_from_images(contents: list[bytes]) -> dict:
 def parse_product_list_text(text: str) -> list[dict]:
     canonical = sorted(
         {name.title() for name in BRAND_CODES} |
-        {"Nike", "Jordan", "Adidas", "Converse", "Levis", "Victoria's Secret", "Tommy Hilfiger", "Under Armour", "Calvin Klein", "New Era", "Chanel"},
+        {
+            "Nike", "Jordan", "Adidas", "Converse", "Levis", "Victoria's Secret", "VS Pink",
+            "Tommy Hilfiger", "Under Armour", "Calvin Klein", "New Era", "Chanel",
+            "Labubu", "OPI", "Warner", "Minions",
+        },
         key=len, reverse=True,
     )
     canonical = [
-        {"victoria's secret": "Victoria's Secret", "mlb": "MLB", "nba": "NBA"}.get(name.casefold(), name)
+        {
+            "victoria's secret": "Victoria's Secret", "mlb": "MLB", "nba": "NBA", "opi": "OPI",
+        }.get(name.casefold(), name)
         for name in canonical
     ]
     code_to_brand = {}

@@ -610,6 +610,25 @@ def test_parse_separate_product_and_fee_list():
     assert indexed["Under Armour"]["quantity"] == 1234
 
 
+def test_parse_all_brands_from_whatsapp_product_list():
+    rows = service.parse_product_list_text(
+        "LABUBU 7850\nOPI 1295\nWARNER 780\nMINIONS 1020\nLEGO 2450\n"
+        "AMONG US 1250\nVS PINK 1250 USD 750 FALTAN FOTOS\n"
+        "PUMA 765 USD 850 - FALTAN FOTOS"
+    )
+
+    assert rows == [
+        {"brand_name": "Labubu", "quantity": 7850, "proposed_fees": None},
+        {"brand_name": "OPI", "quantity": 1295, "proposed_fees": None},
+        {"brand_name": "Warner", "quantity": 780, "proposed_fees": None},
+        {"brand_name": "Minions", "quantity": 1020, "proposed_fees": None},
+        {"brand_name": "Lego", "quantity": 2450, "proposed_fees": None},
+        {"brand_name": "Among Us", "quantity": 1250, "proposed_fees": None},
+        {"brand_name": "VS Pink", "quantity": 1250, "proposed_fees": "750"},
+        {"brand_name": "Puma", "quantity": 765, "proposed_fees": "850"},
+    ]
+
+
 def test_parse_brand_code_list_without_quantities_or_fees():
     rows = service.parse_product_list_text(
         "LE  Lego\nVP  Victoria's Secret\nRB  Ray Ban\nCH  Chanel\nAL  Alo"
