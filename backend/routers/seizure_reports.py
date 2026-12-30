@@ -94,7 +94,7 @@ async def extract_pdf(file: UploadFile = File(...), _user: User = Depends(get_cu
     if file.content_type != "application/pdf": raise HTTPException(415,"Se requiere un PDF")
     content=await file.read()
     if len(content)>20*1024*1024: raise HTTPException(413,"El PDF supera 20 MB")
-    try: return service.extract_police_pdf(BytesIO(content))
+    try: return service.extract_police_pdf(BytesIO(content), source_name=file.filename)
     except Exception as exc: raise HTTPException(422,"No se pudo leer el documento policial") from exc
 
 

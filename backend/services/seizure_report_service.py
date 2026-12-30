@@ -418,7 +418,55 @@ def split_report_by_product(db: Session, report: SeizureReport, user_id: int) ->
     return created
 
 
-def extract_police_pdf(path_or_bytes) -> dict:
+def _police_location_details(value):
+    """Obtiene ciudad/provincia sólo cuando la ubicación aporta evidencia explícita."""
+    text = " ".join(str(value or "").split())
+    if re.search(r"\b(?:CABA|Capital Federal|Ciudad Aut[oó]noma de Buenos Aires)\b", text, re.I):
+        return "CABA", "CABA"
+
+    provinces = {
+        "Buenos Aires": r"Buenos Aires|Bs\.?\s*As\.?|P\s*B\s*A",
+        "Catamarca": r"Catamarca", "Chaco": r"Chaco", "Chubut": r"Chubut",
+        "Córdoba": r"C[oó]rdoba|Cba\.?", "Corrientes": r"Corrientes",
+        "Entre Ríos": r"Entre\s+R[ií]os", "Formosa": r"Formosa", "Jujuy": r"Jujuy",
+        "La Pampa": r"La\s+Pampa", "La Rioja": r"La\s+Rioja", "Mendoza": r"Mendoza",
+        "Misiones": r"Misiones", "Neuquén": r"Neuqu[eé]n", "Río Negro": r"R[ií]o\s+Negro|RN",
+        "Salta": r"Salta", "San Juan": r"San\s+Juan", "San Luis": r"San\s+Luis",
+        "Santa Cruz": r"Santa\s+Cruz", "Santa Fe": r"Santa\s+Fe",
+        "Santiago del Estero": r"Santiago\s+del\s+Estero", "Tierra del Fuego": r"Tierra\s+del\s+Fuego",
+        "Tucumán": r"Tucum[aá]n",
+    }
+
+    locality = re.search(
+        r"\blocalidad\s+(?:de\s+)?(.+?)\s*,?\s*Provincia(?:\s+de)?\s+(.+?)(?=[,.;]|$)",
+        text, re.I,
+    )
+    if locality:
+        city, raw_province = locality.group(1).strip(" ,.-"), locality.group(2).strip(" ,.-")
+        for canonical, aliases in provinces.items():
+            if re.fullmatch(aliases, raw_province, re.I):
+                return city, canonical
+
+    for canonical, aliases in provinces.items():
+        match = re.search(rf"(?:Provincia(?:\s+de)?\s+|[,(/]\s*)({aliases})\s*[).,;]*\s*$", text, re.I)
+        if not match:
+            continue
+        before = text[:match.start(1)].rstrip(" ,(")
+        city_match = re.search(r",\s*([^,()]+?)\s*$", before)
+        city = city_match.group(1).strip(" ,.-") if city_match else None
+        if canonical == "Buenos Aires" and city and city.casefold() == "la matanza":
+            prior = re.search(r",\s*([^,()]+?)\s*,\s*La Matanza\s*$", before, re.I)
+            if prior:
+                city = prior.group(1).strip(" ,.-")
+        if city:
+            city = re.sub(r"^(?:Peaje|Localidad)(?:\s+de)?\s+", "", city, flags=re.I).strip()
+        if city and re.match(r"(?:RN|Ruta(?:\s+Nacional)?)\b", city, re.I):
+            city = None
+        return city, canonical
+    return None, None
+
+
+def extract_police_pdf(path_or_bytes, source_name=None) -> dict:
     reader = PdfReader(path_or_bytes)
     extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
     clean_text = extracted.replace("\r", "\n")
@@ -432,7 +480,7 @@ def extract_police_pdf(path_or_bytes) -> dict:
         r"UNIDAD|DIVISI[ÓO]N|ORGANISMOS?(?:\s+(?:ACTUANTES|INTERVINIENTES?))?|"
         r"FUERZAS?\s+INTERVINIENTES?|INTERVINIENTES?|INTERVIENEN?|"
         r"RECURSOS|ELEMENTOS\s+SECUESTRADOS|SECUESTRO|"
-        r"(?:BREVE\s+)?RESE[ÑN]A|VALOR\s+ESTIMATIVO|OBSERVACIONES|ESTADO|FIRMA"
+        r"(?:BREVE\s+)?RESE[ÑN]A|S[IÍ]NTESIS|NOVEDAD|VALOR\s+ESTIMATIVO|OBSERVACIONES|ESTADO|FIRMA"
     )
 
     def one(pattern, flags=re.I):
@@ -491,11 +539,30 @@ def extract_police_pdf(path_or_bytes) -> dict:
             except ValueError:
                 iso_date = None
 
-    places_text = (
-        section(r"(?:LUGAR(?:ES)?(?:\s+DEL\s+PROCEDIMIENTO)?|DOMICILIO(?:S)?\s+(?:DEL|DE\s+LOS?)\s+(?:OBJETIVO|ALLANAMIENTO)|OBJETIVO(?:S|\s+DEL\s+PROCEDIMIENTO)?|UBICACI[ÓO]N(?:ES)?)")
-        or section(r"LUGAR(?:ES)?")
-        or section(r"DOMICILIO")
+    places_text = section(
+        r"(?:LUGAR(?:ES)?(?:\s+DEL\s+PROCEDIMIENTO)?|"
+        r"DOMICILIO(?:S)?\s+(?:DEL|DE\s+LOS?)\s+(?:OBJETIVO|ALLANAMIENTO)|"
+        r"OBJETIVO(?:S|\s+DEL\s+PROCEDIMIENTO)?|UBICACI[ÓO]N(?:ES)?|"
+        r"DIRECCI[ÓO]N(?:ES)?\s+(?:DEL|DE\s+LOS?)\s+(?:OBJETIVO|ALLANAMIENTO))"
     )
+    # Un DOMICILIO genérico suele pertenecer a una persona investigada. Se usa
+    # como objetivo sólo si el documento contiene una única mención inequívoca.
+    if not places_text and len(re.findall(r"\bDOMICILIO(?:S)?\s*:", clean_text, re.I)) == 1:
+        places_text = section(r"DOMICILIO")
+
+    # Algunos partes describen el inmueble en la reseña, sin un campo LUGAR.
+    # Recuperamos sitios operativos explícitos, nunca domicilios personales.
+    if not places_text:
+        narrative = " ".join(clean_text.split())
+        site_match = re.search(
+            r"\b(?:local(?:es)?\s+comerciales?|establecimiento(?:s)?|comercio(?:s)?|"
+            r"feria\s+comercial|galer[ií]a|predio)\b.{0,400}?\b"
+            r"(?:sita|sito|ubicada|ubicado|situada|situado)\s+en\s+(.+?)"
+            r"(?=\s*,?\s*(?:arrojando|resultando|dando\s+como|logrando|procediendo)\b|;|(?<!Av)(?<!Gral)(?<!Nro)\.|$)",
+            narrative, re.I,
+        )
+        if site_match:
+            places_text = site_match.group(1).strip(" ,;.-")
     places = []
     if places_text:
         qth_entries = re.findall(
@@ -606,12 +673,9 @@ def extract_police_pdf(path_or_bytes) -> dict:
     police_agency = intervening_agencies
     police_unit = (" / ".join(dict.fromkeys(institution_lines)) or explicit_unit or None)
 
-    city = province = None
-    location_match = re.search(r"localidad\s+de\s+([^,]+),\s*(?:Provincia(?:\s+de)?\s+)?([^,.]+)", places_text or subject or "", re.I)
-    if location_match:
-        city, province = " ".join(location_match.group(1).split()), " ".join(location_match.group(2).split())
-    elif re.search(r"\bCABA\b", places_text or "", re.I):
-        city = province = "CABA"
+    city, province = _police_location_details(places_text)
+    if not city and source_name:
+        city, province = _police_location_details(Path(source_name).stem)
 
     judge = prosecution = prosecutor = None
     if court:
@@ -821,15 +885,34 @@ def _report_values(report):
             city, province = "CABA", ""
         if city:
             caba = city.casefold() in caba_aliases
-            suffix = ["CABA"] if caba else [city]
-            if not caba and province and province.casefold() != city.casefold():
-                suffix.append(province)
-            existing_parts = address_parts[:-1] if address_parts and address_parts[-1] == "argentina" else address_parts
-            suffix_present = len(existing_parts) >= len(suffix) and existing_parts[-len(suffix):] == [part.casefold() for part in suffix]
-            if caba and existing_parts and existing_parts[-1] in caba_aliases:
-                suffix_present = True
-            if not suffix_present:
-                address = ", ".join(filter(None, [address, *suffix]))
+            if caba:
+                if not address_parts or address_parts[-1] not in caba_aliases:
+                    address = ", ".join(filter(None, [address, "CABA"]))
+            else:
+                province_aliases = {
+                    "Buenos Aires": r"Buenos Aires|Bs\.?\s*As\.?|P\s*B\s*A",
+                    "Catamarca": r"Catamarca", "Chaco": r"Chaco", "Chubut": r"Chubut",
+                    "Córdoba": r"C[oó]rdoba|Cba\.?", "Corrientes": r"Corrientes",
+                    "Entre Ríos": r"Entre\s+R[ií]os", "Formosa": r"Formosa", "Jujuy": r"Jujuy",
+                    "La Pampa": r"La\s+Pampa", "La Rioja": r"La\s+Rioja", "Mendoza": r"Mendoza",
+                    "Misiones": r"Misiones", "Neuquén": r"Neuqu[eé]n", "Río Negro": r"R[ií]o\s+Negro",
+                    "Salta": r"Salta", "San Juan": r"San\s+Juan", "San Luis": r"San\s+Luis",
+                    "Santa Cruz": r"Santa\s+Cruz", "Santa Fe": r"Santa\s+Fe",
+                    "Santiago del Estero": r"Santiago\s+del\s+Estero", "Tierra del Fuego": r"Tierra\s+del\s+Fuego",
+                    "Tucumán": r"Tucum[aá]n",
+                }
+                for canonical, aliases in province_aliases.items():
+                    if province and province.casefold() == canonical.casefold():
+                        address = re.sub(
+                            rf"\s*,?\s*\(?\s*(?:Provincia(?:\s+de)?\s+)?(?:{aliases})\s*[).,;]*$",
+                            "", address, flags=re.I,
+                        ).strip(" ,;")
+                        province = canonical
+                        break
+                if city.casefold() not in address.casefold():
+                    address = ", ".join(filter(None, [address, city]))
+                if province and province.casefold() not in address.casefold():
+                    address = ", ".join(filter(None, [address, province]))
         establishment = str(getattr(target, "establishment_name", None) or "").strip()
         return f"{establishment}: {address}" if establishment else address
 

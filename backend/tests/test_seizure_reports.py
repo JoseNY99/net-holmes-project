@@ -331,6 +331,83 @@ def test_extract_real_police_structure_fields():
     assert {"Nike", "Puma", "Lacoste"}.issubset(set(data["identified_brands"]))
 
 
+def test_police_location_stops_before_sintesis_and_normalizes_cordoba():
+    from reportlab.pdfgen import canvas
+    from io import BytesIO
+    stream = BytesIO(); pdf = canvas.Canvas(stream)
+    lines = [
+        "FECHA: 22 de marzo del 2026",
+        "LUGAR: RN 9, km 729, Peaje Juárez Celman (Cba).",
+        "SINTESIS: Origen localidad de Oran Provincia de Salta, destino final Liniers CABA.",
+        "Interviene Juzgado Federal Nro 3 de Córdoba",
+    ]
+    for index, line in enumerate(lines): pdf.drawString(20, 800 - index * 22, line)
+    pdf.save(); stream.seek(0)
+    data = service.extract_police_pdf(stream)
+    assert data["targets"] == ["RN 9, km 729, Peaje Juárez Celman (Cba)"]
+    assert data["city"] == "Juárez Celman"
+    assert data["province"] == "Córdoba"
+
+
+def test_police_location_uses_commercial_site_not_multiple_personal_domiciles():
+    from reportlab.pdfgen import canvas
+    from io import BytesIO
+    stream = BytesIO(); pdf = canvas.Canvas(stream)
+    lines = [
+        "ASUNTO: Finalización de órdenes de allanamiento",
+        "RESEÑA: Se allanaron locales comerciales dentro de la Feria Comercial LA GRAN DULCE, sita en Av. General Paz y 27 de Febrero, Villa Celina, La Matanza, PBA, arrojando resultados positivos.",
+        "IMPUTADOS:",
+        "1- Persona Uno, Domicilio: Calle Uno 123, CABA",
+        "2- Persona Dos, Domicilio: Calle Dos 456, PBA",
+    ]
+    for index, line in enumerate(lines): pdf.drawString(20, 800 - index * 22, line)
+    pdf.save(); stream.seek(0)
+    data = service.extract_police_pdf(stream)
+    assert data["targets"] == ["Av. General Paz y 27 de Febrero, Villa Celina, La Matanza, PBA"]
+    assert data["city"] == "Villa Celina"
+    assert data["province"] == "Buenos Aires"
+
+
+def test_police_location_handles_pdf_text_spacing_and_filename_caba_fallback():
+    assert service._police_location_details(
+        "Av. General Paz y 27 de Febrero, Villa Celina, La Matanza, PB A"
+    ) == ("Villa Celina", "Buenos Aires")
+
+    from reportlab.pdfgen import canvas
+    from io import BytesIO
+    stream = BytesIO(); pdf = canvas.Canvas(stream)
+    pdf.drawString(20, 800, "LUGAR: Av. Avellaneda 3484, galería MAAIAN")
+    pdf.save(); stream.seek(0)
+    data = service.extract_police_pdf(
+        stream, source_name="DIVISIÓN SALUD AVELLANEDA 3484 CABA.pdf"
+    )
+    assert data["targets"] == ["Av. Avellaneda 3484, galería MAAIAN"]
+    assert data["city"] == data["province"] == "CABA"
+
+
+def test_report_target_format_normalizes_province_and_keeps_caba_city_only():
+    report = fake_report()
+    report.targets = [SimpleNamespace(
+        establishment_name=None,
+        address="Av. General Paz y 27 de Febrero, Villa Celina, La Matanza, PBA",
+        city="Villa Celina", province="Buenos Aires", investigated_party=None,
+    )]
+    values = dict(service._report_values(report))
+    assert values["SEARCH AND WARRANT TARGETS"] == (
+        "Av. General Paz y 27 de Febrero, Villa Celina, La Matanza, Buenos Aires"
+    )
+
+    report.targets = [SimpleNamespace(
+        establishment_name=None,
+        address="PASTEUR 264, COMUNA 03, Ciudad Autónoma de Buenos Aires",
+        city="CABA", province="CABA", investigated_party=None,
+    )]
+    values = dict(service._report_values(report))
+    assert values["SEARCH AND WARRANT TARGETS"] == (
+        "PASTEUR 264, COMUNA 03, Ciudad Autónoma de Buenos Aires"
+    )
+
+
 def test_police_hierarchy_is_not_mistaken_for_the_force():
     from reportlab.pdfgen import canvas
     from io import BytesIO
