@@ -498,8 +498,18 @@ def extract_police_pdf(path_or_bytes) -> dict:
     )
     places = []
     if places_text:
+        qth_entries = re.findall(
+            r"\bQTH\s*\d+\s*(.*?)(?=\bQTH\s*\d+\b|$)", places_text, re.I | re.S
+        )
         numbered = re.findall(r"(?:^|\n)\s*\d+[).]\s*(.+?)(?=\n\s*\d+[).]|$)", places_text, re.S)
-        places = [" ".join(value.split()) for value in numbered] if numbered else [" ".join(places_text.split())]
+        raw_places = qth_entries or numbered or [places_text]
+        for raw_place in raw_places:
+            address = re.split(
+                r"\b(?:INVESTIGACI[ÓO]N\s+PROPIA|CONFLICTIVIDAD)\s*:", raw_place, maxsplit=1, flags=re.I
+            )[0]
+            address = " ".join(address.split()).strip(" ,;.-")
+            if address and address.casefold() not in {item.casefold() for item in places}:
+                places.append(address)
 
     infringer_parts = []
     for infringer_label in (r"IMPUTAD[OA]S?", r"DETENID[OA]S?", r"INVESTIGAD[OA]S?"):
@@ -799,7 +809,31 @@ def _report_infringers(report):
 
 
 def _report_values(report):
-    targets = "; ".join(filter(None, [f"{t.establishment_name + ': ' if t.establishment_name else ''}{t.address}" for t in report.targets])) or "N/A"
+    def format_target(target):
+        address = " ".join(str(getattr(target, "address", None) or "").split()).strip(" ,;")
+        city = " ".join(str(getattr(target, "city", None) or getattr(report, "city", None) or "").split()).strip(" ,;")
+        province = " ".join(str(getattr(target, "province", None) or getattr(report, "province", None) or "").split()).strip(" ,;")
+        caba_aliases = {
+            "caba", "capital federal", "ciudad autónoma de buenos aires", "ciudad autonoma de buenos aires",
+        }
+        address_parts = [part.strip().casefold() for part in address.split(",") if part.strip()]
+        if address_parts and address_parts[-1] in caba_aliases:
+            city, province = "CABA", ""
+        if city:
+            caba = city.casefold() in caba_aliases
+            suffix = ["CABA"] if caba else [city]
+            if not caba and province and province.casefold() != city.casefold():
+                suffix.append(province)
+            existing_parts = address_parts[:-1] if address_parts and address_parts[-1] == "argentina" else address_parts
+            suffix_present = len(existing_parts) >= len(suffix) and existing_parts[-len(suffix):] == [part.casefold() for part in suffix]
+            if caba and existing_parts and existing_parts[-1] in caba_aliases:
+                suffix_present = True
+            if not suffix_present:
+                address = ", ".join(filter(None, [address, *suffix]))
+        establishment = str(getattr(target, "establishment_name", None) or "").strip()
+        return f"{establishment}: {address}" if establishment else address
+
+    targets = "; ".join(filter(None, [format_target(target) for target in report.targets])) or "N/A"
     breakdown = {}
     for product in getattr(report, "products", []):
         key = product.client_name or product.brand_name or "Pending classification"
@@ -1321,13 +1355,13 @@ def _generate_pdf_reportlab(report, user_id):
     photos = _ordered_report_photos(report)
     if photos: story += [PageBreak(), pdf_section_heading("PICTURES OF THE OPERATION"), Spacer(1, .35*cm)]
     for index, photo in enumerate(photos):
-        path = STORAGE/photo.stored_name; w,h = _photo_dimensions(path, 16.5*cm, 10.5*cm)
+        path = STORAGE/photo.stored_name; w,h = _photo_dimensions(path, 16.5*cm, 23*cm)
         story += [RLImage(str(path), width=w, height=h)]
         caption = _photo_caption(photo, index)
         if caption:
             story.append(Paragraph(caption, styles["BodyText"]))
         story.append(Spacer(1,.4*cm))
-        if index % 2 == 1 and index < len(photos)-1: story.append(PageBreak())
+        if index < len(photos)-1: story.append(PageBreak())
     documents, seen_documents = [], set()
     for item in report.files:
         signature = (item.original_name, item.size_bytes)
@@ -1437,7 +1471,7 @@ def generate_docx(report, user_id):
     report_brands = list(getattr(report, "brand_names", []) or [])
     for index, photo in enumerate(photos):
         path = STORAGE / photo.stored_name
-        width, height = _photo_dimensions(path, 15.8 * cm, 19.0 * cm)
+        width, height = _photo_dimensions(path, 16.5 * cm, 22.0 * cm)
         paragraph = photo_cell.paragraphs[0] if index == 0 else photo_cell.add_paragraph()
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         paragraph.add_run().add_picture(str(path), width=Cm(width / cm), height=Cm(height / cm))
